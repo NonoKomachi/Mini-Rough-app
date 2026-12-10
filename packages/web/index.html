@@ -1376,6 +1376,34 @@
         overflow-y: auto;
       }
 
+      /* ---- OS側からのファイルのドラッグ&ドロップ時に出す案内オーバーレイ ----
+         iPad Safari等、共有シート(Web Share Target)に対応できない環境でも、Files/Photosアプリ
+         から直接ドラッグして.mrk/.clip/画像を渡せるようにするための見た目のフィードバックのみ。
+         実際のdragover/dropの判定・処理はmain.ts側(window全体で監視)が行う。
+         pointer-events:noneなので、表示中でも下の操作(ドロップ自体を含む)を一切妨げない。 */
+      .file-drop-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(43, 120, 194, 0.25);
+        border: 4px dashed #5ab4ff;
+        box-sizing: border-box;
+        align-items: center;
+        justify-content: center;
+        z-index: 250;
+        pointer-events: none;
+      }
+      .file-drop-overlay.visible {
+        display: flex;
+      }
+      .file-drop-overlay span {
+        font-size: 20px;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.6);
+        padding: 12px 24px;
+        border-radius: 8px;
+      }
+
       /* ---- Generic modal (new document / batch export / color / size / about / help) ---- */
       .modal-overlay {
         display: none;

@@ -1293,18 +1293,11 @@ async function tryAutoRestoreOnStartup(): Promise<void> {
   }
 }
 
-/** Androidなどの共有シート(他アプリの「共有」メニュー)からこのPWAへファイルを渡された場合の
- * 受け口。実際の受け取り(Service WorkerによるPOSTの横取りとIndexedDBへの一時保存)は
- * share-target.ts/public/share-target-sw.js側で行っており、ここではその結果を読み出して、
- * 既存の「開く」「新規に読み込み」「一括読み込み」とまったく同じ処理にそのまま渡すだけにする —
- * .mrkが含まれていれば「開く」相当(複数共有された場合は最初の1つを使い、他は無視する)、
- * 単体の.clip/画像なら「新規に読み込み」相当(ミニラフ解像度指定ダイアログが出る)、複数の
- * .clip/画像なら「一括読み込み」相当(ダイアログ無しで現在のプロジェクトへ追加)にする。
- * tryAutoRestoreOnStartupの後に呼ぶことで、「起動時の自動復元の直後に手動でファイルを開いた」
- * のと同じ状態になる。 */
-async function tryConsumeSharedFiles(): Promise<void> {
-  if (!hasPendingShareRedirect()) return;
-  const files = await takePendingSharedFiles();
+/** 「外部からファイルを渡された」経路(Androidなどの共有シート、OS側からのドラッグ&ドロップ)
+ * 共通の振り分け: .mrkが含まれていれば「開く」相当(複数渡された場合は最初の1つを使い、他は
+ * 無視する)、単体の.clip/画像なら「新規に読み込み」相当(ミニラフ解像度指定ダイアログが出る)、
+ * 複数の.clip/画像なら「一括読み込み」相当(ダイアログ無しで現在のプロジェクトへ追加)にする。 */
+async function applyExternalFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
 
   const mrkFile = files.find((f) => f.name.toLowerCase().endsWith(".mrk"));
@@ -1333,6 +1326,66 @@ async function tryConsumeSharedFiles(): Promise<void> {
     alertDialog.show(`以下のファイルは読み込めませんでした:\n${skipped.join("\n")}`);
   }
 }
+
+/** Androidなどの共有シート(他アプリの「共有」メニュー)からこのPWAへファイルを渡された場合の
+ * 受け口。実際の受け取り(Service WorkerによるPOSTの横取りとIndexedDBへの一時保存)は
+ * share-target.ts/public/share-target-sw.js側で行っており、ここではその結果を読み出して
+ * applyExternalFilesに渡すだけにする。tryAutoRestoreOnStartupの後に呼ぶことで、「起動時の
+ * 自動復元の直後に手動でファイルを開いた」のと同じ状態になる。 */
+async function tryConsumeSharedFiles(): Promise<void> {
+  if (!hasPendingShareRedirect()) return;
+  const files = await takePendingSharedFiles();
+  await applyExternalFiles(files);
+}
+
+// ---------------------------------------------------------------------------
+// OS側からのファイルのドラッグ&ドロップ(ウィンドウ全体が対象)。iPad Safari等、Web Share
+// Target(共有シート経由の受け取り)に対応できない環境でも、Files/PhotosアプリからSafari上へ
+// 直接ドラッグすれば.mrk/.clip/画像を渡せるようにするための経路 — こちらはService Worker等を
+// 介さず、ブラウザ標準のHTML5ドラッグ&ドロップ(DataTransfer)だけで完結する。
+// このアプリの他の場所(レイヤーパネル/バリエーション欄の並び替え)は全てPointer Eventsで
+// 実装されており、ネイティブのdraggable/dragstartを使っていないため、ここで拾うdragover/drop
+// は常にOS側からの(アプリ内の操作ではない)ドラッグだけを指す。
+// ---------------------------------------------------------------------------
+const fileDropOverlayEl = document.createElement("div");
+fileDropOverlayEl.className = "file-drop-overlay";
+fileDropOverlayEl.innerHTML = `<span>ここにファイルをドロップ(.mrk / .clip / 画像)</span>`;
+document.body.appendChild(fileDropOverlayEl);
+
+function isFileDrag(e: DragEvent): boolean {
+  return !!e.dataTransfer?.types.includes("Files");
+}
+
+// dragenter/dragleaveは子要素への出入りのたびに発火し、親(window)基準では単純な+1/-1では
+// 正しく追えないことがあるため、進入のたびに増え退出のたびに減るカウンタ方式にする —
+// 0に戻った時だけ「ウィンドウから完全に出た」とみなしてオーバーレイを消す、という標準的な手法。
+let dragEnterDepth = 0;
+
+window.addEventListener("dragenter", (e) => {
+  if (!isFileDrag(e)) return;
+  dragEnterDepth++;
+  fileDropOverlayEl.classList.add("visible");
+});
+window.addEventListener("dragover", (e) => {
+  if (!isFileDrag(e)) return;
+  // dropイベントを発生させるには、dragover側でpreventDefault()しておく必要がある
+  // (しないと「ドロップ不可」のカーソルになり、ブラウザ既定の「ファイルを開く」ナビゲーションに
+  // 流れてしまう)。
+  e.preventDefault();
+});
+window.addEventListener("dragleave", (e) => {
+  if (!isFileDrag(e)) return;
+  dragEnterDepth = Math.max(0, dragEnterDepth - 1);
+  if (dragEnterDepth === 0) fileDropOverlayEl.classList.remove("visible");
+});
+window.addEventListener("drop", (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  dragEnterDepth = 0;
+  fileDropOverlayEl.classList.remove("visible");
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  void applyExternalFiles(files);
+});
 
 // ---------------------------------------------------------------------------
 // Clipboard (copy / cut / paste) — an in-app shared variable (not the OS clipboard), so pasting
