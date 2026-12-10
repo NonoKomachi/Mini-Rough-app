@@ -32,7 +32,12 @@ export default defineConfig({
       workbox: {
         // 本体バンドル(libclipのWASMモジュールを埋め込み済みで約2MB)がWorkboxの既定上限
         // (2MiB)ぎりぎりのため、余裕を持って引き上げておく。
-        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        // Web Share Target(Androidなどの共有シートからのファイル受け取り)用のfetchハンドラ。
+        // generateSW戦略ではWorkboxが生成するSW本体に直接手を加えられないため、別ファイル
+        // (public/share-target-sw.js、ビルド時にdistのルートへそのままコピーされる)を
+        // importScripts()で読み込ませる(詳細はそのファイル内のコメント参照)。
+        importScripts: ["share-target-sw.js"]
       },
       manifest: {
         lang: "ja",
@@ -46,7 +51,22 @@ export default defineConfig({
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }
-        ]
+        ],
+        // Androidなどの共有シートの「送る」一覧にこのアプリを出し、.mrk/.clip/.psd/画像を
+        // 共有できるようにする。実際の受け取り処理はpublic/share-target-sw.js側(上の
+        // workbox.importScripts参照) — このアプリは静的ホスティングのみでサーバー側の受け口を
+        // 持てないため、actionへのPOSTはService Workerが横取りする必要がある。
+        share_target: {
+          action: "share-target/",
+          method: "POST",
+          enctype: "multipart/form-data",
+          params: {
+            files: {
+              name: "file",
+              accept: [".mrk", ".clip", ".psd", ".png", ".jpg", ".jpeg", ".bmp", ".gif", "image/*", "application/octet-stream"]
+            }
+          }
+        }
       }
     })
   ]

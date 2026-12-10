@@ -59,6 +59,7 @@ import { AlertDialog } from "./alert-dialog";
 import { PromptDialog } from "./prompt-dialog";
 import { isPenActive } from "./pen-state";
 import { setupPwaAutoUpdate, setBeforeReloadFlush } from "./pwa-update";
+import { hasPendingShareRedirect, takePendingSharedFiles } from "./share-target";
 import { AppSettings, loadAppSettings, saveAppSettings } from "./app-settings";
 import { SettingsDialog } from "./settings-dialog";
 import { signIn as signInToSync, signOutUser, getSyncState, onSyncStateChange, isSyncConfigured, waitForAuthReady, pushPalettes, pullPalettes, pushSettings, pullSettings, pushProject, pullProject } from "./firebase-sync";
@@ -1289,6 +1290,47 @@ async function tryAutoRestoreOnStartup(): Promise<void> {
         console.error(err);
       }
     }
+  }
+}
+
+/** Androidなどの共有シート(他アプリの「共有」メニュー)からこのPWAへファイルを渡された場合の
+ * 受け口。実際の受け取り(Service WorkerによるPOSTの横取りとIndexedDBへの一時保存)は
+ * share-target.ts/public/share-target-sw.js側で行っており、ここではその結果を読み出して、
+ * 既存の「開く」「新規に読み込み」「一括読み込み」とまったく同じ処理にそのまま渡すだけにする —
+ * .mrkが含まれていれば「開く」相当(複数共有された場合は最初の1つを使い、他は無視する)、
+ * 単体の.clip/画像なら「新規に読み込み」相当(ミニラフ解像度指定ダイアログが出る)、複数の
+ * .clip/画像なら「一括読み込み」相当(ダイアログ無しで現在のプロジェクトへ追加)にする。
+ * tryAutoRestoreOnStartupの後に呼ぶことで、「起動時の自動復元の直後に手動でファイルを開いた」
+ * のと同じ状態になる。 */
+async function tryConsumeSharedFiles(): Promise<void> {
+  if (!hasPendingShareRedirect()) return;
+  const files = await takePendingSharedFiles();
+  if (files.length === 0) return;
+
+  const mrkFile = files.find((f) => f.name.toLowerCase().endsWith(".mrk"));
+  if (mrkFile) {
+    await loadProjectFile(mrkFile);
+    return;
+  }
+
+  if (files.length === 1) {
+    await loadVariantFromFile(files[0], "new");
+    return;
+  }
+
+  const skipped: string[] = [];
+  for (const file of files) {
+    try {
+      const imported = await importAnyDocument(file);
+      const result = applyLoadedDocument(imported, "add");
+      if (!result.ok) skipped.push(`${file.name}(${result.reason})`);
+    } catch (err) {
+      console.error(err);
+      skipped.push(`${file.name}(読み込み失敗)`);
+    }
+  }
+  if (skipped.length > 0) {
+    alertDialog.show(`以下のファイルは読み込めませんでした:\n${skipped.join("\n")}`);
   }
 }
 
@@ -2828,4 +2870,10 @@ isDirty = false;
 // ドキュメントのまま。Firebaseのサインイン状態自体はfirebase-sync.tsが起動時に自動で復元し
 // (onAuthStateChanged)、上のonSyncStateChangeリスナーがパレット/設定の取り込みを担当する
 // ため、ここで明示的に何かを呼ぶ必要は無い。
-void tryAutoRestoreOnStartup();
+// その後に、Androidなどの共有シートから渡されたファイルがあればそれを読み込む
+// (tryConsumeSharedFiles参照) — 「起動時に自動復元され、その直後に手動でファイルを開いた」
+// のと同じ順序にする。
+void (async () => {
+  await tryAutoRestoreOnStartup();
+  await tryConsumeSharedFiles();
+})();
