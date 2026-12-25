@@ -1310,6 +1310,49 @@
       .settings-panel.active {
         display: block;
       }
+      .shortcut-group-heading {
+        font-size: 11px;
+        color: #999;
+        margin: 10px 0 4px;
+      }
+      .shortcut-group-heading:first-child {
+        margin-top: 0;
+      }
+      .shortcut-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 0;
+      }
+      .shortcut-label {
+        flex: 1;
+        font-size: 13px;
+        color: #ddd;
+      }
+      .shortcut-key-btn {
+        min-width: 7em;
+        padding: 3px 6px;
+        background: #3a3a3a;
+        border: 1px solid #555;
+        border-radius: 4px;
+        color: #ccc;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .shortcut-key-btn.recording {
+        background: #4a7dff;
+        border-color: #4a7dff;
+        color: #fff;
+      }
+      .shortcut-clear-btn {
+        padding: 3px 7px;
+        background: #3a3a3a;
+        border: 1px solid #555;
+        border-radius: 4px;
+        color: #ccc;
+        font-size: 12px;
+        cursor: pointer;
+      }
 
       /* ---- パレット管理ダイアログ(パレットメニュー→パレットの編集) ---- */
       .modal-box.palette-manager-box {

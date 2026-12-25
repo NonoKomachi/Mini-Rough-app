@@ -1,3 +1,5 @@
+import { ActionId } from "./shortcuts";
+
 export type DefaultLoadSize = "mini" | "final";
 
 export interface AppSettings {
@@ -17,6 +19,10 @@ export interface AppSettings {
   /** 透明ブラシの濃さ(不透明度)に対する筆圧感知の強さ(%)。太さとは独立に調整できる
    * (太さは0〜1のサイズ範囲、濃さは0〜1の不透明度範囲と意味が違うため)。 */
   opacityPressureSensitivityPercent: number;
+  /** キーボードショートカットのデフォルトからの上書き分だけを保持する(未設定のアクションは
+   * キーが省略され、shortcuts.tsのDEFAULT_SHORTCUTSにフォールバックする)。値が""のキーは
+   * 「ユーザーが明示的に割り当て解除した」ことを表す。 */
+  shortcuts: Partial<Record<ActionId, string>>;
 }
 
 const STORAGE_KEY = "mini-rough-settings";
@@ -27,7 +33,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultLoadSize: "mini",
   defaultBrushSize: 2,
   sizePressureSensitivityPercent: 100,
-  opacityPressureSensitivityPercent: 100
+  opacityPressureSensitivityPercent: 100,
+  shortcuts: {}
 };
 
 /** アプリ全体の環境設定(プロジェクトの内容ではなくブラウザ単位の好み)。.mrkファイル側には

@@ -1,5 +1,6 @@
 import { AppSettings } from "./app-settings";
 import { SyncState } from "./firebase-sync";
+import { ActionId, ACTION_ORDER, SHORTCUT_DEFS, SHORTCUT_GROUP_LABELS, ShortcutGroup, resolveShortcuts, eventToBindingString } from "./shortcuts";
 
 export interface SyncActions {
   signIn(): void;
@@ -28,6 +29,12 @@ export class SettingsDialog {
   private readonly syncSaveNowBtn: HTMLButtonElement;
   private readonly syncActions: SyncActions;
   private readonly syncConfigured: boolean;
+  private readonly shortcutListEl: HTMLDivElement;
+  private shortcutOverrides: Partial<Record<ActionId, string>> = {};
+  private shortcuts: Record<ActionId, string> = resolveShortcuts(undefined);
+  /** ショートカット欄が「キーを入力待ち」の間だけ設定され、録音を終わらせるための後始末処理。
+   * 別の欄をクリックした時に前の録音を確実に止めるため、録音開始のたびにまずこれを呼ぶ。 */
+  private recordingCleanup: (() => void) | null = null;
   private onChange: (settings: AppSettings) => void = () => {};
   private current: AppSettings;
 
@@ -48,6 +55,7 @@ export class SettingsDialog {
           <button type="button" class="settings-nav-btn active" data-panel="save">保存</button>
           <button type="button" class="settings-nav-btn" data-panel="display">表示</button>
           <button type="button" class="settings-nav-btn" data-panel="tools">ツール</button>
+          <button type="button" class="settings-nav-btn" data-panel="shortcuts">ショートカット</button>
         </div>
         <div class="settings-panels">
           <div class="settings-panel active" data-panel="save">
@@ -95,6 +103,16 @@ export class SettingsDialog {
               </p>
             </fieldset>
           </div>
+          <div class="settings-panel" data-panel="shortcuts">
+            <p class="transform-panel-hint">
+              キーの欄をクリックしてから新しいキーを押すと割り当てを変更できます(Escでキャンセル)。
+              他のアクションと同じキーを割り当てると、元の割り当ては自動的に解除されます。
+            </p>
+            <div class="shortcut-list"></div>
+            <div class="modal-buttons" style="margin-top:8px">
+              <button type="button" class="shortcut-reset-all-btn">すべて既定のキーに戻す</button>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal-buttons">
@@ -125,6 +143,16 @@ export class SettingsDialog {
     this.syncSignInBtn = box.querySelector(".sync-signin-btn")!;
     this.syncSignOutBtn = box.querySelector(".sync-signout-btn")!;
     this.syncSaveNowBtn = box.querySelector(".sync-save-now-btn")!;
+    this.shortcutListEl = box.querySelector(".shortcut-list")!;
+    this.shortcutOverrides = { ...initial.shortcuts };
+    this.shortcuts = resolveShortcuts(this.shortcutOverrides);
+    this.renderShortcutList();
+    box.querySelector(".shortcut-reset-all-btn")!.addEventListener("click", () => {
+      this.shortcutOverrides = {};
+      this.shortcuts = resolveShortcuts(this.shortcutOverrides);
+      this.renderShortcutList();
+      this.emitChange();
+    });
     this.syncSignInBtn.addEventListener("click", () => this.syncActions.signIn());
     this.syncSignOutBtn.addEventListener("click", () => this.syncActions.signOut());
     this.syncSaveNowBtn.addEventListener("click", () => {
@@ -156,17 +184,7 @@ export class SettingsDialog {
 
     this.applyToInputs(this.current);
 
-    const emitChange = (): void => {
-      this.current = {
-        autoSaveEnabled: this.autoSaveEnabledCheckbox.checked,
-        autoSaveIntervalMinutes: Math.max(1, Number(this.autoSaveIntervalInput.value) || 1),
-        defaultLoadSize: this.defaultLoadFinalRadio.checked ? "final" : "mini",
-        defaultBrushSize: Math.max(1, Number(this.defaultBrushSizeInput.value) || 1),
-        sizePressureSensitivityPercent: Math.max(0, Math.min(200, Number(this.sizePressureSensitivityInput.value) || 0)),
-        opacityPressureSensitivityPercent: Math.max(0, Math.min(200, Number(this.opacityPressureSensitivityInput.value) || 0))
-      };
-      this.onChange(this.current);
-    };
+    const emitChange = (): void => this.emitChange();
     this.autoSaveEnabledCheckbox.addEventListener("change", emitChange);
     this.autoSaveIntervalInput.addEventListener("change", emitChange);
     this.defaultLoadMiniRadio.addEventListener("change", emitChange);
@@ -186,6 +204,128 @@ export class SettingsDialog {
     this.defaultBrushSizeInput.value = String(settings.defaultBrushSize);
     this.sizePressureSensitivityInput.value = String(settings.sizePressureSensitivityPercent);
     this.opacityPressureSensitivityInput.value = String(settings.opacityPressureSensitivityPercent);
+    this.shortcutOverrides = { ...settings.shortcuts };
+    this.shortcuts = resolveShortcuts(this.shortcutOverrides);
+    if (this.shortcutListEl) this.renderShortcutList();
+  }
+
+  /** inputのchangeイベント・ショートカット編集のどちらからも呼ばれる、唯一のonChange発火口。 */
+  private emitChange(): void {
+    this.current = {
+      autoSaveEnabled: this.autoSaveEnabledCheckbox.checked,
+      autoSaveIntervalMinutes: Math.max(1, Number(this.autoSaveIntervalInput.value) || 1),
+      defaultLoadSize: this.defaultLoadFinalRadio.checked ? "final" : "mini",
+      defaultBrushSize: Math.max(1, Number(this.defaultBrushSizeInput.value) || 1),
+      sizePressureSensitivityPercent: Math.max(0, Math.min(200, Number(this.sizePressureSensitivityInput.value) || 0)),
+      opacityPressureSensitivityPercent: Math.max(0, Math.min(200, Number(this.opacityPressureSensitivityInput.value) || 0)),
+      shortcuts: { ...this.shortcutOverrides }
+    };
+    this.onChange(this.current);
+  }
+
+  /** ショートカット一覧をグループ(ファイル/編集/選択範囲/ツール)見出し付きで再構築する。
+   * 行数は多くないので、1件変更するたびに丸ごと作り直す(差分更新の複雑さを避ける)。 */
+  private renderShortcutList(): void {
+    if (this.recordingCleanup) this.recordingCleanup();
+    this.shortcutListEl.innerHTML = "";
+    let lastGroup: ShortcutGroup | null = null;
+    for (const id of ACTION_ORDER) {
+      const def = SHORTCUT_DEFS[id];
+      if (def.group !== lastGroup) {
+        lastGroup = def.group;
+        const heading = document.createElement("div");
+        heading.className = "shortcut-group-heading";
+        heading.textContent = SHORTCUT_GROUP_LABELS[def.group];
+        this.shortcutListEl.appendChild(heading);
+      }
+      this.shortcutListEl.appendChild(this.createShortcutRow(id, def.label));
+    }
+  }
+
+  private createShortcutRow(id: ActionId, label: string): HTMLDivElement {
+    const row = document.createElement("div");
+    row.className = "shortcut-row";
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "shortcut-label";
+    labelEl.textContent = label;
+
+    const keyBtn = document.createElement("button");
+    keyBtn.type = "button";
+    keyBtn.className = "shortcut-key-btn";
+    keyBtn.textContent = this.shortcuts[id] || "(なし)";
+    keyBtn.addEventListener("click", () => this.beginRecording(id, keyBtn));
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "shortcut-clear-btn";
+    clearBtn.textContent = "✕";
+    clearBtn.title = "割り当て解除";
+    clearBtn.addEventListener("click", () => {
+      this.shortcutOverrides[id] = "";
+      this.shortcuts = resolveShortcuts(this.shortcutOverrides);
+      keyBtn.textContent = "(なし)";
+      this.emitChange();
+    });
+
+    row.appendChild(labelEl);
+    row.appendChild(keyBtn);
+    row.appendChild(clearBtn);
+    return row;
+  }
+
+  /** キー入力待ち状態にする。次に押されたキー(修飾キー単体は無視)をそのアクションへ
+   * 割り当てる。Escでキャンセル、フォーカスが外れた場合も元の表示に戻すだけでキャンセル扱い。
+   * ウィンドウのkeydownをcapture段階で奪ってstopPropagationすることで、録音中に押したキーが
+   * 裏でアプリ本体のショートカットとして同時に発動してしまうのを防ぐ。 */
+  private beginRecording(id: ActionId, btn: HTMLButtonElement): void {
+    if (this.recordingCleanup) this.recordingCleanup();
+    const originalText = btn.textContent ?? "";
+
+    const finish = (): void => {
+      window.removeEventListener("keydown", onKeydown, true);
+      btn.removeEventListener("blur", onBlur);
+      btn.classList.remove("recording");
+      this.recordingCleanup = null;
+    };
+    const onKeydown = (e: KeyboardEvent): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        btn.textContent = originalText;
+        finish();
+        return;
+      }
+      const binding = eventToBindingString(e);
+      if (!binding) return; // 修飾キー単体はまだ確定しない(押され続けている間、次のキーを待つ)
+      finish();
+      this.applyShortcut(id, binding);
+    };
+    const onBlur = (): void => {
+      btn.textContent = originalText;
+      finish();
+    };
+
+    this.recordingCleanup = finish;
+    btn.textContent = "キーを入力…";
+    btn.classList.add("recording");
+    window.addEventListener("keydown", onKeydown, true);
+    btn.addEventListener("blur", onBlur);
+    btn.focus();
+  }
+
+  /** 指定アクションへバインディングを割り当てる。他のアクションが既に同じキーを使っていたら、
+   * そちらの割り当ては解除する(1つのキーに2つのアクションがぶら下がらないようにするため)。 */
+  private applyShortcut(id: ActionId, binding: string): void {
+    for (const otherId of ACTION_ORDER) {
+      if (otherId !== id && this.shortcuts[otherId] === binding) {
+        this.shortcutOverrides[otherId] = "";
+      }
+    }
+    this.shortcutOverrides[id] = binding;
+    this.shortcuts = resolveShortcuts(this.shortcutOverrides);
+    this.renderShortcutList();
+    this.emitChange();
   }
 
   /** 設定が変わるたび(ダイアログを開いている間に限らず)呼ばれる。main.ts側で永続化と

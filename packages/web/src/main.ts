@@ -62,6 +62,7 @@ import { setupPwaAutoUpdate, setBeforeReloadFlush } from "./pwa-update";
 import { hasPendingShareRedirect, takePendingSharedFiles } from "./share-target";
 import { AppSettings, loadAppSettings, saveAppSettings } from "./app-settings";
 import { SettingsDialog } from "./settings-dialog";
+import { ActionId, resolveShortcuts, eventToBindingString } from "./shortcuts";
 import { signIn as signInToSync, signOutUser, getSyncState, onSyncStateChange, isSyncConfigured, waitForAuthReady, pushPalettes, pullPalettes, pushSettings, pullSettings, pushProject, pullProject } from "./firebase-sync";
 import {
   ProjectFileHandleLike,
@@ -350,6 +351,30 @@ const toolTitles: Record<ToolId, string> = {
   shape: "図形"
 };
 
+// 各ツールに対応するshortcuts.ts側のアクションID(ツールボタンのtitleにキー表示を
+// 足したり、keydownハンドラで「このツールに切り替える」を実行したりするのに使う)。
+const TOOL_ACTION_IDS: Record<ToolId, ActionId> = {
+  pencil: "toolPencil",
+  brush: "toolBrush",
+  transparentBrush: "toolTransparentBrush",
+  dotPen: "toolDotPen",
+  eraser: "toolEraser",
+  bucketFill: "toolBucketFill",
+  eyedropper: "toolEyedropper",
+  move: "toolMove",
+  rectSelect: "toolRectSelect",
+  ellipseSelect: "toolEllipseSelect",
+  lassoSelect: "toolLassoSelect",
+  autoSelect: "toolAutoSelect",
+  gradient: "toolGradient",
+  shape: "toolShape"
+};
+
+function toolTitleWithShortcut(id: ToolId): string {
+  const key = shortcuts[TOOL_ACTION_IDS[id]];
+  return key ? `${toolTitles[id]} (${key})` : toolTitles[id];
+}
+
 function hasColor(tool: object): tool is { color: RGBA } {
   return "color" in tool;
 }
@@ -552,6 +577,10 @@ function resizeDocumentToResult(doc: Document, result: CanvasSizeResult): Docume
 // ブラウザ単位の好みなので、保存はlocalStorageへ(project-file.tsのプロジェクト直列化とは独立)。
 // ---------------------------------------------------------------------------
 let appSettings: AppSettings = loadAppSettings();
+// 実際のキー判定・メニューのヒント表示・ツールボタンのtitleは全てこのテーブルを参照する
+// (shortcuts.tsのDEFAULT_SHORTCUTSに、設定ダイアログで変更した分だけ上書きをかけたもの)。
+// 設定ダイアログ側で変更されるたびにonSettingsChangeコールバックで再計算する。
+let shortcuts: Record<ActionId, string> = resolveShortcuts(appSettings.shortcuts);
 const settingsDialog = new SettingsDialog(appSettings, isFileSystemAccessSupported(), isSyncConfigured(), {
   signIn: () => void connectSync(),
   signOut: () => signOutUser(),
@@ -590,6 +619,8 @@ settingsDialog.onSettingsChange((settings) => {
   saveAppSettings(settings);
   restartAutoSaveTimer();
   applyPressureSettingsToTools(settings);
+  shortcuts = resolveShortcuts(settings.shortcuts);
+  refreshShortcutDisplays();
   scheduleSyncSettings();
 });
 
@@ -1714,15 +1745,15 @@ batchLoadFileInput.addEventListener("change", async () => {
 });
 
 addMenuButton("ファイル", (container, m) => {
-  m.addItem(container, "新規", () => newDocDialog.show(), "Ctrl+Shift+N");
-  m.addItem(container, "開く", () => void openProjectFile(), "Ctrl+O");
-  m.addItem(container, "新規に読み込み", () => startLoadNew(), "Alt+R");
-  m.addItem(container, "追加で読み込み", () => startLoadAdd(), "Ctrl+R");
-  m.addItem(container, "一括読み込み", () => batchLoadFileInput.click(), "Ctrl+Shift+R");
-  m.addItem(container, "保存", () => void saveProjectFile(), "Ctrl+S");
-  m.addItem(container, "別名保存", () => void saveProjectFileAs(), "Ctrl+Shift+S");
-  m.addItem(container, "出力", () => openSaveDialogForActive(), "Alt+S");
-  m.addItem(container, "一括出力", () => batchExportDialog.show(grid.getAll().length), "Alt+Shift+S");
+  m.addItem(container, "新規", () => newDocDialog.show(), shortcuts.newDocument);
+  m.addItem(container, "開く", () => void openProjectFile(), shortcuts.open);
+  m.addItem(container, "新規に読み込み", () => startLoadNew(), shortcuts.loadNew);
+  m.addItem(container, "追加で読み込み", () => startLoadAdd(), shortcuts.loadAdd);
+  m.addItem(container, "一括読み込み", () => batchLoadFileInput.click(), shortcuts.loadBatch);
+  m.addItem(container, "保存", () => void saveProjectFile(), shortcuts.save);
+  m.addItem(container, "別名保存", () => void saveProjectFileAs(), shortcuts.saveAs);
+  m.addItem(container, "出力", () => openSaveDialogForActive(), shortcuts.exportActive);
+  m.addItem(container, "一括出力", () => batchExportDialog.show(grid.getAll().length), shortcuts.exportBatch);
   m.addItem(container, "閉じる", () => {
     if (!isDirty) {
       suppressUnloadConfirm = true;
@@ -1754,15 +1785,15 @@ addMenuButton("編集", (container, m) => {
       }
     );
   });
-  m.addItem(container, "消去", () => clearActiveLayer(), "Delete");
-  m.addItem(container, "塗りつぶし", () => fillActiveLayer(), "Alt+Delete");
-  m.addItem(container, "戻る", () => grid.undoActive(), "Ctrl+Z");
-  m.addItem(container, "進む", () => grid.redoActive(), "Ctrl+Y");
-  m.addItem(container, "コピー", () => copyActive(), "Ctrl+C");
-  m.addItem(container, "切り取り", () => cutActive(), "Ctrl+X");
-  m.addItem(container, "貼り付け", () => pasteActive(), "Ctrl+V");
-  m.addItem(container, "拡大・縮小・回転", () => startScaleRotateTransform(), "Ctrl+T");
-  m.addItem(container, "自由変形", () => startFreeTransform(), "Ctrl+Shift+T");
+  m.addItem(container, "消去", () => clearActiveLayer(), shortcuts.clearLayer);
+  m.addItem(container, "塗りつぶし", () => fillActiveLayer(), shortcuts.fillLayer);
+  m.addItem(container, "戻る", () => grid.undoActive(), shortcuts.undo);
+  m.addItem(container, "進む", () => grid.redoActive(), shortcuts.redo);
+  m.addItem(container, "コピー", () => copyActive(), shortcuts.copy);
+  m.addItem(container, "切り取り", () => cutActive(), shortcuts.cut);
+  m.addItem(container, "貼り付け", () => pasteActive(), shortcuts.paste);
+  m.addItem(container, "拡大・縮小・回転", () => startScaleRotateTransform(), shortcuts.scaleRotateTransform);
+  m.addItem(container, "自由変形", () => startFreeTransform(), shortcuts.freeTransform);
   m.addItem(container, "左右反転", () => flipActiveHorizontal());
   m.addItem(container, "上下反転", () => flipActiveVertical());
   m.addItem(container, "90°左に回転する", () => rotateActive90("left"));
@@ -1770,8 +1801,8 @@ addMenuButton("編集", (container, m) => {
 });
 
 addMenuButton("選択範囲", (container, m) => {
-  m.addItem(container, "解除", () => deselectActive(), "Ctrl+D");
-  m.addItem(container, "全選択", () => selectAllActive(), "Ctrl+A");
+  m.addItem(container, "解除", () => deselectActive(), shortcuts.deselect);
+  m.addItem(container, "全選択", () => selectAllActive(), shortcuts.selectAll);
   m.addItem(container, "レイヤーから選択範囲", () => selectFromLayer());
 });
 
@@ -2136,7 +2167,7 @@ for (const id of REGULAR_TOOL_ORDER) {
   const btn = document.createElement("button");
   btn.className = "toolbar-icon-btn";
   btn.innerHTML = toolIcons[id];
-  btn.title = toolTitles[id];
+  btn.title = toolTitleWithShortcut(id);
   btn.addEventListener("click", () => selectTool(id));
   toolbarPrimaryGroup.appendChild(btn);
   toolButtons[id] = btn;
@@ -2151,7 +2182,7 @@ selectionGroupBtn.className = "toolbar-icon-btn";
 
 function updateSelectionGroupButton(): void {
   selectionGroupBtn.innerHTML = toolIcons[activeSelectionVariant];
-  selectionGroupBtn.title = `${toolTitles[activeSelectionVariant]}(ダブルクリック/右クリックで切替)`;
+  selectionGroupBtn.title = `${toolTitleWithShortcut(activeSelectionVariant)}(ダブルクリック/右クリックで切替)`;
 }
 updateSelectionGroupButton();
 
@@ -2162,7 +2193,7 @@ function openSelectionDropdown(): void {
         activeSelectionVariant = id;
         updateSelectionGroupButton();
         selectTool(id);
-      });
+      }, shortcuts[TOOL_ACTION_IDS[id]]);
     }
   });
 }
@@ -2202,7 +2233,7 @@ toolbarConditionalGroup.appendChild(selectionModeSelect);
 const gradientBtn = document.createElement("button");
 gradientBtn.className = "toolbar-icon-btn";
 gradientBtn.innerHTML = toolIcons.gradient;
-gradientBtn.title = toolTitles.gradient;
+gradientBtn.title = toolTitleWithShortcut("gradient");
 gradientBtn.addEventListener("click", () => selectTool("gradient"));
 toolbarPrimaryGroup.appendChild(gradientBtn);
 
@@ -2236,7 +2267,9 @@ shapeGroupBtn.className = "toolbar-icon-btn";
 
 function updateShapeGroupButton(): void {
   shapeGroupBtn.innerHTML = SHAPE_ICONS[activeShapeVariant];
-  shapeGroupBtn.title = `${SHAPE_TITLES[activeShapeVariant]}(ダブルクリック/右クリックで切替)`;
+  const key = shortcuts.toolShape;
+  const shapeLabel = key ? `${SHAPE_TITLES[activeShapeVariant]} (${key})` : SHAPE_TITLES[activeShapeVariant];
+  shapeGroupBtn.title = `${shapeLabel}(ダブルクリック/右クリックで切替)`;
 }
 updateShapeGroupButton();
 
@@ -2365,7 +2398,7 @@ sizeSlider.min = "1";
 sizeSlider.max = "500";
 const sizeDisplay = document.createElement("button");
 sizeDisplay.className = "pen-size-display";
-sizeDisplay.title = "プリセットサイズから選ぶ (Alt+B)";
+sizeDisplay.title = shortcuts.changeBrushSize ? `プリセットサイズから選ぶ (${shortcuts.changeBrushSize})` : "プリセットサイズから選ぶ";
 sizeDisplay.addEventListener("click", () => openBrushSizeDialog());
 sizeSlider.addEventListener("input", () => {
   const tool = tools[activeId];
@@ -2435,7 +2468,7 @@ transparentSwatch.addEventListener("click", () => {
 const changeColorBtn = document.createElement("button");
 changeColorBtn.className = "change-color-btn";
 changeColorBtn.textContent = "色変更";
-changeColorBtn.title = "色変更 (Alt+C)";
+changeColorBtn.title = shortcuts.changeColor ? `色変更 (${shortcuts.changeColor})` : "色変更";
 changeColorBtn.addEventListener("click", () => openColorDialogFor(lastColorSlot));
 
 colorGroup.appendChild(mainSwatch);
@@ -2444,6 +2477,21 @@ colorGroup.appendChild(transparentSwatch);
 colorGroup.appendChild(changeColorBtn);
 // 配色は常時表示だが、幅が足りない時はブラシサイズ等と一緒に2行目へ送ってよい。
 toolbarConditionalGroup.appendChild(colorGroup);
+
+// 設定ダイアログでショートカットが変更されるたびに呼ぶ(onSettingsChange参照)。メニューの
+// ヒント文字列は開くたびにshortcutsを読み直すので再描画不要だが、ボタンのtitle属性は生成時の
+// 文字列を保持したままなのでここで明示的に作り直す。
+function refreshShortcutDisplays(): void {
+  for (const id of REGULAR_TOOL_ORDER) {
+    const btn = toolButtons[id];
+    if (btn) btn.title = toolTitleWithShortcut(id);
+  }
+  updateSelectionGroupButton();
+  updateShapeGroupButton();
+  gradientBtn.title = toolTitleWithShortcut("gradient");
+  sizeDisplay.title = shortcuts.changeBrushSize ? `プリセットサイズから選ぶ (${shortcuts.changeBrushSize})` : "プリセットサイズから選ぶ";
+  changeColorBtn.title = shortcuts.changeColor ? `色変更 (${shortcuts.changeColor})` : "色変更";
+}
 
 function refreshColorSwatches(): void {
   // checkeredBackgroundImage()は色(alpha込み)のレイヤーを市松模様の上に重ねる —
@@ -2496,125 +2544,74 @@ window.addEventListener("resize", updateToolbarLayout);
 updateToolbarLayout();
 
 // ---------------------------------------------------------------------------
-// Keyboard shortcuts
-//   無modifier: Delete=消去
-//   Alt:        Delete=塗りつぶし, C=色変更, B=ブラシサイズ変更, S=出力, R=新規に読み込み
-//   Alt+Shift:  S=一括出力
-//   Ctrl:       Z=戻る, Y=進む, D=選択解除, A=全選択, N=新規バリエーション, O=開く,
-//               R=追加で読み込み, S=保存, C=コピー, X=切り取り, V=貼り付け, T=拡大・縮小・回転
-//   Ctrl+Shift: N=新規, R=一括読み込み, S=別名保存, Delete=バリエーション削除, T=自由変形
+// Keyboard shortcuts — 個別のキー判定ロジックはここに持たず、shortcuts.tsの
+// DEFAULT_SHORTCUTS(設定ダイアログの「ショートカット」タブで上書きされた分は`shortcuts`に
+// 反映済み)と、押されたキーを正規化した文字列を比較するだけにする。新しいアクションを足す
+// 場合はshortcuts.tsのActionId/SHORTCUT_DEFS/DEFAULT_SHORTCUTSと、下のshortcutActionsの
+// 対応する関数を追加すればよい(設定画面には自動的に出る)。
 // ---------------------------------------------------------------------------
+function selectSelectionTool(id: ToolId): void {
+  activeSelectionVariant = id;
+  updateSelectionGroupButton();
+  selectTool(id);
+}
+
+const shortcutActions: Record<ActionId, () => void> = {
+  newDocument: () => newDocDialog.show(),
+  open: () => void openProjectFile(),
+  loadNew: () => startLoadNew(),
+  loadAdd: () => startLoadAdd(),
+  loadBatch: () => batchLoadFileInput.click(),
+  save: () => void saveProjectFile(),
+  saveAs: () => void saveProjectFileAs(),
+  exportActive: () => openSaveDialogForActive(),
+  exportBatch: () => batchExportDialog.show(grid.getAll().length),
+
+  clearLayer: () => clearActiveLayer(),
+  fillLayer: () => fillActiveLayer(),
+  undo: () => grid.undoActive(),
+  redo: () => grid.redoActive(),
+  copy: () => copyActive(),
+  cut: () => cutActive(),
+  paste: () => pasteActive(),
+  scaleRotateTransform: () => startScaleRotateTransform(),
+  freeTransform: () => startFreeTransform(),
+  changeColor: () => openColorDialogFor(lastColorSlot),
+  changeBrushSize: () => openBrushSizeDialog(),
+  newVariant: () => grid.addVariantLikeActive(),
+  deleteVariant: () => deleteActiveVariant(),
+
+  deselect: () => deselectActive(),
+  selectAll: () => selectAllActive(),
+
+  toolPencil: () => selectTool("pencil"),
+  toolBrush: () => selectTool("brush"),
+  toolTransparentBrush: () => selectTool("transparentBrush"),
+  toolDotPen: () => selectTool("dotPen"),
+  toolEraser: () => selectTool("eraser"),
+  toolBucketFill: () => selectTool("bucketFill"),
+  toolEyedropper: () => selectTool("eyedropper"),
+  toolMove: () => selectTool("move"),
+  toolRectSelect: () => selectSelectionTool("rectSelect"),
+  toolEllipseSelect: () => selectSelectionTool("ellipseSelect"),
+  toolLassoSelect: () => selectSelectionTool("lassoSelect"),
+  toolAutoSelect: () => selectSelectionTool("autoSelect"),
+  toolGradient: () => selectTool("gradient"),
+  toolShape: () => selectTool("shape")
+};
+
 window.addEventListener("keydown", (e) => {
   if (e.metaKey) return;
   const target = e.target as HTMLElement;
   // テキスト入力中は、ブラウザ標準の undo/redo/select-all/copy/paste をそのまま使わせる。
   if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) return;
-  const key = e.key.toLowerCase();
-
-  if (!e.ctrlKey && !e.altKey) {
-    if (e.key === "Delete") {
+  const binding = eventToBindingString(e);
+  if (!binding) return;
+  for (const id of Object.keys(shortcutActions) as ActionId[]) {
+    if (shortcuts[id] && shortcuts[id] === binding) {
       e.preventDefault();
-      clearActiveLayer();
-    }
-    return;
-  }
-
-  if (e.altKey && !e.ctrlKey) {
-    if (e.shiftKey) {
-      if (key === "s") {
-        e.preventDefault();
-        batchExportDialog.show(grid.getAll().length);
-      }
+      shortcutActions[id]();
       return;
-    }
-    if (e.key === "Delete") {
-      e.preventDefault();
-      fillActiveLayer();
-    } else if (key === "c") {
-      e.preventDefault();
-      openColorDialogFor(lastColorSlot);
-    } else if (key === "b") {
-      e.preventDefault();
-      openBrushSizeDialog();
-    } else if (key === "s") {
-      e.preventDefault();
-      openSaveDialogForActive();
-    } else if (key === "r") {
-      e.preventDefault();
-      startLoadNew();
-    }
-    return;
-  }
-
-  if (e.ctrlKey && !e.altKey) {
-    if (e.shiftKey) {
-      if (key === "n") {
-        e.preventDefault();
-        newDocDialog.show();
-      } else if (key === "r") {
-        e.preventDefault();
-        batchLoadFileInput.click();
-      } else if (key === "s") {
-        e.preventDefault();
-        void saveProjectFileAs();
-      } else if (e.key === "Delete") {
-        e.preventDefault();
-        deleteActiveVariant();
-      } else if (key === "t") {
-        e.preventDefault();
-        startFreeTransform();
-      }
-      return;
-    }
-    switch (key) {
-      case "z":
-        e.preventDefault();
-        grid.undoActive();
-        break;
-      case "y":
-        e.preventDefault();
-        grid.redoActive();
-        break;
-      case "d":
-        e.preventDefault();
-        deselectActive();
-        break;
-      case "a":
-        e.preventDefault();
-        selectAllActive();
-        break;
-      case "n":
-        e.preventDefault();
-        grid.addVariantLikeActive();
-        break;
-      case "o":
-        e.preventDefault();
-        void openProjectFile();
-        break;
-      case "r":
-        e.preventDefault();
-        startLoadAdd();
-        break;
-      case "s":
-        e.preventDefault();
-        void saveProjectFile();
-        break;
-      case "c":
-        e.preventDefault();
-        copyActive();
-        break;
-      case "x":
-        e.preventDefault();
-        cutActive();
-        break;
-      case "v":
-        e.preventDefault();
-        pasteActive();
-        break;
-      case "t":
-        e.preventDefault();
-        startScaleRotateTransform();
-        break;
     }
   }
 });

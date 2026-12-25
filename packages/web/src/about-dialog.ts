@@ -1,5 +1,5 @@
 const APP_NAME = "ミニラフ小町";
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.1.2";
 
 export class AboutDialog {
   private readonly overlay: HTMLDivElement;
