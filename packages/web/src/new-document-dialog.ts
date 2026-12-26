@@ -32,8 +32,8 @@ export class NewDocumentDialog {
       <h2>新規キャンバス</h2>
       <fieldset>
         <legend>完成サイズ(クリスタへの書き出し先)</legend>
-        <label>幅(px) <input type="number" class="final-width" min="1" step="100" value="3000" /></label>
-        <label>高さ(px) <input type="number" class="final-height" min="1" step="100" value="2500" /></label>
+        <label>幅(px) <input type="number" class="final-width" min="0" step="100" value="3000" /></label>
+        <label>高さ(px) <input type="number" class="final-height" min="0" step="100" value="2500" /></label>
         <label>dpi <input type="number" class="dpi" min="1" value="350" /></label>
       </fieldset>
       <fieldset>
@@ -45,7 +45,7 @@ export class NewDocumentDialog {
           <label>高さ(px) <input type="number" class="mini-height" min="1" step="1" value="50" /></label>
         </div>
         <div class="scale-fields">
-          <label>倍率(%) <input type="number" class="scale-percent" min="0.01" max="100" step="0.01" value="2" /></label>
+          <label>倍率(%) <input type="number" class="scale-percent" min="0" max="100" step="1" value="2" /></label>
           <p class="scale-result"></p>
         </div>
       </fieldset>

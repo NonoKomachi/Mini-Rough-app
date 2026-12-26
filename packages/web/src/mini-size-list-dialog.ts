@@ -53,8 +53,8 @@ export class MiniSizeListDialog {
       <h2>キャンバスサイズ</h2>
       <fieldset>
         <legend>完成サイズ(このバリエーションのみ)</legend>
-        <label>幅(px) <input type="number" class="final-width" min="1" step="100" /></label>
-        <label>高さ(px) <input type="number" class="final-height" min="1" step="100" /></label>
+        <label>幅(px) <input type="number" class="final-width" min="0" step="100" /></label>
+        <label>高さ(px) <input type="number" class="final-height" min="0" step="100" /></label>
         <label>dpi <input type="number" class="dpi" min="1" /></label>
       </fieldset>
       <fieldset>
@@ -100,7 +100,7 @@ export class MiniSizeListDialog {
         <label>高さ(px) <input type="number" class="row-height" min="1" step="1" /></label>
       </div>
       <div class="scale-fields disabled">
-        <label>倍率(%) <input type="number" class="row-scale" min="0.01" max="100" step="0.01" value="2" /></label>
+        <label>倍率(%) <input type="number" class="row-scale" min="0" max="100" step="1" value="2" /></label>
         <p class="scale-result"></p>
       </div>
     `;
