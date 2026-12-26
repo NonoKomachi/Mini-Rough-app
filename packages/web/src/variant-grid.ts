@@ -7,11 +7,24 @@ import {
   UndoStack,
   snapshotLayers,
   restoreLayers,
-  reconcileDocumentResolution
+  reconcileDocumentResolution,
+  resizeDocumentMini
 } from "@mini-rough/core";
 import { CanvasWidget } from "./canvas-widget";
 
-export type SizeMode = "mini" | "final";
+/** "final"(完成サイズ)、またはプロジェクト共通のミニラフサイズ一覧(MiniSizeSpec)に登録された
+ * idのいずれか。かつては"mini"|"final"の二値だったが、複数のミニラフサイズを登録・切替できる
+ * ようにするため任意の文字列idへ一般化した。 */
+export type SizeMode = string;
+
+/** プロジェクト全体で共有する、登録済みミニラフサイズ1件分(VariantGrid.miniSizeRegistry参照)。
+ * 完成サイズとは異なりバリエーションごとに持つものではない — 同じidはどのバリエーションでも
+ * 同じ解像度を指す(でなければ「全部に適用」が意味を成さなくなるため)。 */
+export interface MiniSizeSpec {
+  id: string;
+  width: number;
+  height: number;
+}
 
 export interface Variant {
   id: string;
@@ -22,30 +35,23 @@ export interface Variant {
   canvasHost: HTMLElement;
   nameEl: HTMLElement;
   undoStack: UndoStack;
-  /** Which resolution the canvas is currently displayed/edited at. */
+  /** Which resolution the canvas is currently displayed/edited at — "final", or a MiniSizeSpec id
+   * from VariantGrid.miniSizeRegistry. */
   sizeMode: SizeMode;
-  /** The working (mini) resolution to return to when switching back from "final" — kept
-   * separately from doc.width/height since those change out from under us while sizeMode is
-   * "final". Updated whenever the mini resolution is deliberately changed (キャンバスサイズ). */
-  miniWidth: number;
-  miniHeight: number;
-  /** Undo history for whichever sizeMode is NOT currently active — kept apart from `undoStack`
-   * because the two modes' snapshots have different layer pixel dimensions; mixing them into one
-   * stack would let an undo restore mini-sized layers into a final-sized Document (or vice
-   * versa), corrupting it. */
-  otherModeUndoStack: UndoStack;
-  /** The OTHER sizeMode's own persisted Document (its last-synced pixel data at that
-   * resolution), or null if that mode has never been visited yet. Kept across switches — see
-   * VariantGrid.applySizeMode — so detail painted while displaying at one resolution survives
-   * toggling to the other resolution and back, instead of being discarded and re-derived
-   * (blurrily) from whichever resolution happens to be active at the moment of the switch. */
-  otherModeDoc: Document | null;
+  /** 現在アクティブではない各sizeModeについて、最後にその解像度で表示していた間のDocumentと、
+   * そのモード専用のUndo履歴を保持する(キーはsizeModeと同じ: "final"またはMiniSizeSpec.id)。
+   * かつては"mini"⇄"final"の二値だけだったのでotherModeDoc/otherModeUndoStackという単一の
+   * フィールド対だったが、複数のミニラフサイズを行き来できるようにMapへ一般化した。異なる
+   * 解像度のレイヤーpixelsを同じUndoStackに混ぜるとサイズ不整合で壊れるため、モードごとに
+   * 別々のUndo履歴を保つ必要がある(理由は従来通り)。一度も表示していないモードはエントリ
+   * 自体が無い。 */
+  inactiveModes: Map<string, { doc: Document; undoStack: UndoStack }>;
   /** Reference kept so programmatic zoom-lock changes (project-file restore) can keep the
    * checkbox's displayed state in sync — see VariantGrid.setZoomLockedFor. */
   zoomLockCheckbox: HTMLInputElement;
 }
 
-function createId(): string {
+export function createId(): string {
   return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2);
 }
 
@@ -77,6 +83,10 @@ export class VariantGrid {
   private variants: Variant[] = [];
   private activeId: string | null = null;
   private autoFitMode: AutoFitMode = null;
+  /** プロジェクト全体で共有する、登録済みミニラフサイズの一覧(表示順=切替UIでの並び順)。
+   * バリエーションごとではなくグリッド全体で1つ持つ — 「全部に適用」や「○○の設定」ダイアログが
+   * どのバリエーションに対しても同じidで同じ解像度を指せる必要があるため。 */
+  private miniSizeRegistry: MiniSizeSpec[] = [];
   /** バリエーションの並び替え(ヘッダーのドラッグ)用の状態 — layer-panel.tsのレイヤー並び替えと
    * 同じPointer Events方式(HTML5 drag-and-dropではなくpointerdown/move/up)を使う理由も同じ:
    * ペン(スタイラス)ではdragstartが確実に発火しないブラウザがあるため。 */
@@ -93,9 +103,13 @@ export class VariantGrid {
   onActiveZoomChange: ((zoom: number) => void) | null = null;
   /** Right-click eyedropper (any tool) or the eyedropper tool itself picked a color. */
   onColorPick: ((color: RGBA) => void) | null = null;
-  /** Fired whenever the ACTIVE variant's size mode (mini/final) changes, including switching to a
-   * different active variant — refresh the persistent mini/final radio buttons here. */
+  /** Fired whenever the ACTIVE variant's size mode changes, including switching to a different
+   * active variant — refresh the persistent表示サイズ切替セレクトの選択状態をここで更新する。 */
   onActiveSizeModeChange: ((mode: SizeMode) => void) | null = null;
+  /** Fired whenever setMiniSizeRegistry changes the shared list itself(追加/削除/寸法変更) —
+   * 表示サイズ切替セレクトの選択肢(<option>一覧)をここで作り直す。選択状態の更新は
+   * onActiveSizeModeChangeと分けている(こちらは一覧の中身、あちらは選んでいる値)。 */
+  onMiniSizeRegistryChange: (() => void) | null = null;
   /** Fired whenever the project's actual CONTENT changes — a stroke/menu edit about to be
    * undo-snapshotted, or a variant being added/removed/duplicated. Deliberately NOT fired by
    * setActive (switching the active variant) or zoom/size-mode-only changes, so main.ts can use
@@ -156,8 +170,9 @@ export class VariantGrid {
     for (const v of this.variants) v.widget.setTouchEditingEnabled(enabled);
   }
 
-  /** Adds a sibling canvas (used by the initial reset, "バリエーション追加", and "開く"). */
-  addVariant(doc: Document): Variant {
+  /** Adds a sibling canvas (used by the initial reset, "バリエーション追加", and "開く"). 初期
+   * sizeModeを省略した場合、登録済みミニラフサイズの先頭(無ければ"final")を既定にする。 */
+  addVariant(doc: Document, sizeMode: SizeMode = this.miniSizeRegistry[0]?.id ?? "final"): Variant {
     const tile = document.createElement("div");
     tile.className = "variant-tile";
 
@@ -197,11 +212,8 @@ export class VariantGrid {
       canvasHost,
       nameEl,
       undoStack: new UndoStack(),
-      sizeMode: "mini",
-      miniWidth: doc.width,
-      miniHeight: doc.height,
-      otherModeUndoStack: new UndoStack(),
-      otherModeDoc: null,
+      sizeMode,
+      inactiveModes: new Map(),
       zoomLockCheckbox,
     };
 
@@ -333,7 +345,7 @@ export class VariantGrid {
     if (!active) return undefined;
     const d = active.doc;
     const doc = Document.createDefault(d.width, d.height, d.finalWidth, d.finalHeight, d.dpi);
-    const variant = this.addVariant(doc);
+    const variant = this.addVariant(doc, active.sizeMode);
     variant.widget.setZoom(1);
     // addVariant()内のsetActive()が中央寄せした直後に、このsetZoom(1)がその表示状態を
     // (等倍への変更に合わせて)作り直してしまうため、最後にもう一度中央へ合わせ直す。
@@ -351,7 +363,7 @@ export class VariantGrid {
     const d = active.doc;
     const doc = new Document(d.width, d.height, d.finalWidth, d.finalHeight, d.dpi);
     restoreLayers(doc, snapshotLayers(d));
-    const variant = this.addVariant(doc);
+    const variant = this.addVariant(doc, active.sizeMode);
     variant.widget.setZoom(1);
     // addVariant()内のsetActive()が中央寄せした直後に、このsetZoom(1)がその表示状態を
     // (等倍への変更に合わせて)作り直してしまうため、最後にもう一度中央へ合わせ直す。
@@ -417,52 +429,55 @@ export class VariantGrid {
   }
 
   /** Swaps the active variant's document for a resized one (same tile; undo history resets — a
-   * real キャンバスサイズ change invalidates old snapshots' pixel dimensions anyway). Always
-   * returns to "mini" display mode and records the new size as the mini resolution to return to. */
+   * real 変更 invalidates old snapshots' pixel dimensions anyway). sizeMode自体は変えない
+   * (呼び出し側が「今表示中のモードの中身を丸ごと差し替える」際に使う — 例:
+   * バリエーション削除時に残り1枚を白紙へ戻す)。 */
   resizeActive(newDoc: Document): void {
     const active = this.getActive();
     if (!active) return;
     active.undoStack = new UndoStack();
-    // otherModeUndoStack/otherModeDoc(完成サイズ側)はこのミニラフ解像度変更の影響を受けない
-    // ので、わざと触れない — 消してしまうと完成サイズ側で描いた内容やその取り消し履歴まで
-    // 無駄に失われる。
-    active.sizeMode = "mini";
-    active.miniWidth = newDoc.width;
-    active.miniHeight = newDoc.height;
     this.rebuildWidget(active, newDoc);
     this.setActive(active.id);
     this.onEdit?.();
   }
 
-  /** Core of the mini/final display toggle for ONE variant — swaps in a resized Document and
-   * swaps which undo stack is "current" (see Variant.otherModeUndoStack). Returns false (no-op)
-   * if the variant is already in the requested mode, so callers can skip the change-notification
-   * work entirely when nothing happened. */
+  /** modeに対応する目標解像度 — "final"ならそのバリエーション自身の完成サイズ、それ以外は
+   * 共有レジストリ(miniSizeRegistry)からidを引く。該当する登録が無ければnull(呼び出し側は
+   * no-op扱いにする)。 */
+  private resolveModeSize(variant: Variant, mode: SizeMode): { width: number; height: number } | null {
+    if (mode === "final") return { width: variant.doc.finalWidth, height: variant.doc.finalHeight };
+    const spec = this.miniSizeRegistry.find((s) => s.id === mode);
+    return spec ? { width: spec.width, height: spec.height } : null;
+  }
+
+  /** Core of the size-mode display toggle for ONE variant — swaps in a resized Document and
+   * swaps which undo stack is "current" (see Variant.inactiveModes)。Returns false (no-op) if the
+   * variant is already in the requested mode, or if `mode`に対応する登録が無い場合。 */
   private applySizeMode(variant: Variant, mode: SizeMode): boolean {
     if (variant.sizeMode === mode) return false;
+    const target = this.resolveModeSize(variant, mode);
+    if (!target) return false;
     const d = variant.doc;
-    const targetW = mode === "final" ? d.finalWidth : variant.miniWidth;
-    const targetH = mode === "final" ? d.finalHeight : variant.miniHeight;
+    const existing = variant.inactiveModes.get(mode) ?? null;
     // d(今離れる解像度)を再サンプルするのではなく、target解像度側に以前から持っている
-    // otherModeDocを土台にして、構造(レイヤー構成/順序/属性)だけをdから同期する。これにより
-    // target解像度で過去に描いた内容(otherModeDocのpixels)が保持され、行き来するたびに
-    // 画質が劣化する不具合を避けられる。
-    const targetDoc = reconcileDocumentResolution(d, variant.otherModeDoc, targetW, targetH);
+    // Documentを土台にして、構造(レイヤー構成/順序/属性)だけをdから同期する。これにより
+    // target解像度で過去に描いた内容が保持され、行き来するたびに画質が劣化する不具合を避け
+    // られる。
+    const targetDoc = reconcileDocumentResolution(d, existing?.doc ?? null, target.width, target.height);
 
-    const swappedStack = variant.otherModeUndoStack;
-    variant.otherModeUndoStack = variant.undoStack;
-    variant.undoStack = swappedStack;
+    variant.inactiveModes.set(variant.sizeMode, { doc: d, undoStack: variant.undoStack });
+    variant.inactiveModes.delete(mode);
+    variant.undoStack = existing?.undoStack ?? new UndoStack();
     variant.sizeMode = mode;
-    variant.otherModeDoc = d;
     this.rebuildWidget(variant, targetDoc);
     return true;
   }
 
-  /** Toggles the active variant between displaying/editing at its mini (working) resolution and
-   * its final (export) resolution — e.g. to touch up details while seeing them at true output
-   * size. Each mode keeps its OWN undo history (Variant.otherModeUndoStack) so switching back and
-   * forth never risks restoring a snapshot whose layers are the wrong pixel size for the current
-   * Document. No-op if the variant is already in the requested mode. */
+  /** Toggles the active variant between displaying/editing at any of its registered resolutions
+   * (登録済みミニラフサイズ、または完成サイズ) — e.g. to touch up details while seeing them at
+   * true output size. Each mode keeps its OWN undo history (Variant.inactiveModes) so switching
+   * back and forth never risks restoring a snapshot whose layers are the wrong pixel size for the
+   * current Document. No-op if the variant is already in the requested mode. */
   setSizeModeForActive(mode: SizeMode): void {
     const active = this.getActive();
     if (!active || !this.applySizeMode(active, mode)) return;
@@ -471,8 +486,9 @@ export class VariantGrid {
     this.onEdit?.();
   }
 
-  /** Applies the mini/final display toggle to EVERY variant at once, not just the active one —
-   * whichever variant was active beforehand stays active afterward. */
+  /** Applies the size-mode display toggle to EVERY variant at once, not just the active one —
+   * whichever variant was active beforehand stays active afterward。そのidに対応する登録を
+   * 持たないバリエーションはスキップされる(ベストエフォート)。 */
   setSizeModeForAll(mode: SizeMode): void {
     const originalActiveId = this.activeId;
     let changedAny = false;
@@ -483,6 +499,76 @@ export class VariantGrid {
     if (originalActiveId) this.setActive(originalActiveId);
     this.onActiveSizeModeChange?.(mode);
     this.onEdit?.();
+  }
+
+  getMiniSizeRegistry(): MiniSizeSpec[] {
+    return this.miniSizeRegistry;
+  }
+
+  /** 共有のミニラフサイズ一覧を丸ごと差し替える(追加/削除/寸法変更)。既存の各バリエーションに
+   * 影響を反映する:
+   * - 寸法が変わった/削除されたidの非アクティブキャッシュ(inactiveModes)は、次にそのモードへ
+   *   切り替えた時点で新しい寸法から再生成させるため破棄する。
+   * - 今まさにそのモードを表示中のバリエーションは、削除されていれば先頭のミニラフサイズ
+   *   (無ければ完成サイズ)へフォールバックし、寸法だけ変わっていればその場でリサンプルする。 */
+  setMiniSizeRegistry(specs: MiniSizeSpec[]): void {
+    const oldById = new Map(this.miniSizeRegistry.map((s) => [s.id, s]));
+    this.miniSizeRegistry = specs;
+    const newById = new Map(specs.map((s) => [s.id, s]));
+    for (const variant of this.variants) {
+      for (const id of Array.from(variant.inactiveModes.keys())) {
+        const oldSpec = oldById.get(id);
+        const newSpec = newById.get(id);
+        if (!newSpec || (oldSpec && (oldSpec.width !== newSpec.width || oldSpec.height !== newSpec.height))) {
+          variant.inactiveModes.delete(id);
+        }
+      }
+      if (variant.sizeMode === "final") continue;
+      const newSpec = newById.get(variant.sizeMode);
+      if (!newSpec) {
+        this.applySizeMode(variant, specs[0]?.id ?? "final");
+        continue;
+      }
+      const oldSpec = oldById.get(variant.sizeMode);
+      if (oldSpec && (oldSpec.width !== newSpec.width || oldSpec.height !== newSpec.height)) {
+        const resized = resizeDocumentMini(variant.doc, newSpec.width, newSpec.height);
+        resized.finalWidth = variant.doc.finalWidth;
+        resized.finalHeight = variant.doc.finalHeight;
+        resized.dpi = variant.doc.dpi;
+        variant.undoStack = new UndoStack();
+        this.rebuildWidget(variant, resized);
+      }
+    }
+    if (this.activeId) this.setActive(this.activeId);
+    this.onMiniSizeRegistryChange?.();
+    this.onEdit?.();
+  }
+
+  /** アクティブなバリエーションの完成サイズ(doc.finalWidth/Height/dpi)を書き換える。呼び出し前に
+   * 表示モードを完成サイズ以外へ切り替えておくこと(main.ts側の責務) — 完成サイズ表示中に
+   * ここを呼ぶと今表示している解像度自体の基準が狂うため。完成サイズのキャッシュ
+   * (inactiveModes.get("final"))は寸法が古いままになるので、次に完成サイズへ切り替えた時点で
+   * 新しい寸法から再生成させるために破棄する。 */
+  setFinalSizeForActive(finalWidth: number, finalHeight: number, dpi: number): void {
+    const active = this.getActive();
+    if (!active) return;
+    active.doc.finalWidth = finalWidth;
+    active.doc.finalHeight = finalHeight;
+    active.doc.dpi = dpi;
+    active.inactiveModes.delete("final");
+    this.onEdit?.();
+  }
+
+  /** `variant`の指定した非アクティブモードのDocumentを差し替える(Undo履歴は新規)。読み込み時に
+   * ファイルが記録していた完成サイズの実データをそのまま設定する等に使う。 */
+  setInactiveModeDoc(variant: Variant, mode: SizeMode, doc: Document): void {
+    variant.inactiveModes.set(mode, { doc, undoStack: new UndoStack() });
+  }
+
+  /** `variant`の非アクティブモードをまとめて差し替える(各Undo履歴は新規) — プロジェクト
+   * ファイルの読み込みで、保存されていた各モードのキャッシュを一括復元するために使う。 */
+  setInactiveModeDocs(variant: Variant, entries: Map<string, Document>): void {
+    variant.inactiveModes = new Map(Array.from(entries.entries()).map(([mode, doc]) => [mode, { doc, undoStack: new UndoStack() }]));
   }
 
   /** Measures the real pixel overhead a tile's chrome (header incl. its margin, plus the tile's

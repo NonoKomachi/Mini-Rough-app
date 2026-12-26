@@ -33,8 +33,8 @@ export class CanvasSizeDialog {
       <h2>キャンバスサイズ</h2>
       <fieldset>
         <legend>完成サイズ</legend>
-        <label>幅(px) <input type="number" class="final-width" min="1" /></label>
-        <label>高さ(px) <input type="number" class="final-height" min="1" /></label>
+        <label>幅(px) <input type="number" class="final-width" min="1" step="100" /></label>
+        <label>高さ(px) <input type="number" class="final-height" min="1" step="100" /></label>
         <label>dpi <input type="number" class="dpi" min="1" /></label>
       </fieldset>
       <fieldset>
@@ -42,11 +42,11 @@ export class CanvasSizeDialog {
         <label><input type="radio" name="size-mode" class="mode-direct" checked /> 直接指定</label>
         <label><input type="radio" name="size-mode" class="mode-scale" /> 完成サイズ×倍率から自動計算</label>
         <div class="direct-fields">
-          <label>幅(px) <input type="number" class="mini-width" min="1" /></label>
-          <label>高さ(px) <input type="number" class="mini-height" min="1" /></label>
+          <label>幅(px) <input type="number" class="mini-width" min="1" step="1" /></label>
+          <label>高さ(px) <input type="number" class="mini-height" min="1" step="1" /></label>
         </div>
         <div class="scale-fields">
-          <label>倍率(%) <input type="number" class="scale-percent" min="1" max="100" value="2" /></label>
+          <label>倍率(%) <input type="number" class="scale-percent" min="0.01" max="100" step="0.01" value="2" /></label>
           <p class="scale-result"></p>
         </div>
       </fieldset>
@@ -86,6 +86,10 @@ export class CanvasSizeDialog {
         if (this.currentMode() === "scale") this.recomputeFromScale();
       });
     }
+    // 直接指定時は、幅/高さのどちらを編集しても完成サイズと同じ縦横比を保つよう、もう片方を
+    // 追従させる(ユーザー要望)。
+    this.miniWidthInput.addEventListener("input", () => this.syncMiniHeightFromWidth());
+    this.miniHeightInput.addEventListener("input", () => this.syncMiniWidthFromHeight());
 
     box.querySelector(".cancel-btn")!.addEventListener("click", () => this.hide());
     box.querySelector(".create-btn")!.addEventListener("click", () => this.submit());
@@ -98,12 +102,30 @@ export class CanvasSizeDialog {
   }
 
   private recomputeFromScale(): void {
-    const percent = Math.max(1, Math.min(100, Number(this.scaleInput.value) || 1));
+    const percent = Math.max(0.01, Math.min(100, Math.round((Number(this.scaleInput.value) || 0.01) * 100) / 100));
     const miniW = Math.max(1, Math.round((Number(this.finalWidthInput.value) * percent) / 100));
     const miniH = Math.max(1, Math.round((Number(this.finalHeightInput.value) * percent) / 100));
     this.miniWidthInput.value = String(miniW);
     this.miniHeightInput.value = String(miniH);
     this.scaleResultEl.textContent = `→ ${miniW} × ${miniH} px`;
+  }
+
+  private syncMiniHeightFromWidth(): void {
+    if (this.currentMode() !== "direct") return;
+    const finalW = Number(this.finalWidthInput.value) || 1;
+    const finalH = Number(this.finalHeightInput.value) || 1;
+    const width = Number(this.miniWidthInput.value);
+    if (!width) return;
+    this.miniHeightInput.value = String(Math.max(1, Math.round((width * finalH) / finalW)));
+  }
+
+  private syncMiniWidthFromHeight(): void {
+    if (this.currentMode() !== "direct") return;
+    const finalW = Number(this.finalWidthInput.value) || 1;
+    const finalH = Number(this.finalHeightInput.value) || 1;
+    const height = Number(this.miniHeightInput.value);
+    if (!height) return;
+    this.miniWidthInput.value = String(Math.max(1, Math.round((height * finalW) / finalH)));
   }
 
   private submit(): void {

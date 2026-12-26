@@ -1515,6 +1515,57 @@
         margin: 4px 0 0;
         color: #9c9;
       }
+
+      /* ---- ミニラフサイズ一覧ダイアログ(編集→キャンバスサイズ) ---- */
+      .modal-box.mini-size-list-box {
+        width: 360px;
+      }
+      .mini-size-row-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .mini-size-row {
+        border: 1px solid #444;
+        border-radius: 4px;
+        padding: 6px 8px;
+      }
+      .mini-size-row-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 4px;
+      }
+      .mini-size-row-header label {
+        margin: 0;
+        gap: 4px;
+        font-size: 12px;
+      }
+      .mini-size-row-remove {
+        margin-left: auto;
+        background: #3a3a3a;
+        color: #eee;
+        border: 1px solid #555;
+        border-radius: 4px;
+        width: 22px;
+        height: 22px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .mini-size-row-remove:disabled {
+        opacity: 0.3;
+        cursor: default;
+      }
+      .mini-size-add-btn {
+        margin-top: 8px;
+        width: 100%;
+        padding: 6px;
+        background: #3a3a3a;
+        color: #eee;
+        border: 1px solid #555;
+        border-radius: 4px;
+        cursor: pointer;
+      }
       .modal-buttons {
         display: flex;
         justify-content: flex-end;

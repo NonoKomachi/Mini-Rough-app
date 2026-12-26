@@ -37,10 +37,11 @@ import { CanvasWidget } from "./canvas-widget";
 import { TransformSession } from "./transform-session";
 import { TransformPanel } from "./transform-panel";
 import { LayerPanel } from "./layer-panel";
-import { VariantGrid, Variant, SizeMode } from "./variant-grid";
+import { VariantGrid, Variant, SizeMode, createId } from "./variant-grid";
 import { DropdownMenu } from "./dropdown-menu";
 import { NewDocumentDialog } from "./new-document-dialog";
 import { CanvasSizeDialog, CanvasSizeResult } from "./canvas-size-dialog";
+import { MiniSizeListDialog } from "./mini-size-list-dialog";
 import { SaveDialog, SaveFormat } from "./save-dialog";
 import { BatchExportDialog } from "./batch-export-dialog";
 import { ColorDialog } from "./color-dialog";
@@ -494,6 +495,7 @@ const sizePresetDialog = new SizePresetDialog();
 const aboutDialog = new AboutDialog();
 const helpDialog = new HelpDialog();
 const canvasSizeDialog = new CanvasSizeDialog();
+const miniSizeListDialog = new MiniSizeListDialog();
 const saveDialog = new SaveDialog();
 const unsavedChangesDialog = new UnsavedChangesDialog();
 const confirmDialog = new ConfirmDialog();
@@ -1179,21 +1181,20 @@ async function loadProjectFromJson(text: string, clearCache = true): Promise<voi
     const restored = await deserializeProject(text);
     if (restored.docs.length === 0) return;
 
+    grid.setMiniSizeRegistry(restored.miniSizes);
     grid.reset(restored.docs[0].doc);
     for (let i = 1; i < restored.docs.length; i++) {
       grid.addVariant(restored.docs[i].doc);
     }
 
     const variants = grid.getAll();
-    restored.data.variants.forEach((vData, i) => {
+    restored.docs.forEach((d, i) => {
       const variant = variants[i];
       if (!variant) return;
-      variant.miniWidth = vData.miniWidth;
-      variant.miniHeight = vData.miniHeight;
-      variant.sizeMode = vData.sizeMode;
-      variant.otherModeDoc = restored.docs[i].otherModeDoc;
-      variant.widget.setZoom(vData.zoom);
-      grid.setZoomLockedFor(variant, vData.zoomLocked);
+      variant.sizeMode = d.sizeMode;
+      grid.setInactiveModeDocs(variant, d.inactiveModes);
+      variant.widget.setZoom(d.zoom);
+      grid.setZoomLockedFor(variant, d.zoomLocked);
     });
 
     const activeIndex = Math.max(0, Math.min(variants.length - 1, restored.data.activeVariantIndex));
@@ -1651,7 +1652,8 @@ function startLoadAdd(): void {
  * バリエーションと完成サイズの縦横比が揃っていないと一括書き出し時に混乱するため、縦横比チェック
  * を行う。「新規」はこの前にダイアログでミニラフ解像度を指定済み(loadVariantFromFile参照)。
  * 「追加」はファイル自身が記録しているミニラフ/完成サイズをそのまま使い、リサンプルはしない。
- * imported.finalDocを追加したVariantのotherModeDocに設定しておくことで、初めて「完成サイズ」
+ * imported.finalDocを追加したVariantの"final"モードのキャッシュ(setInactiveModeDoc)に設定して
+ * おくことで、初めて「完成サイズ」
  * 表示に切り替えたときにミニラフ側の荒い画像を引き伸ばすのではなく、.clipが実際に持っていた
  * 完成サイズの画像をそのまま表示できる(variant-grid.tsのreconcileDocumentResolution参照)。 */
 type ApplyLoadResult = { ok: true } | { ok: false; reason: string };
@@ -1659,6 +1661,7 @@ type ApplyLoadResult = { ok: true } | { ok: false; reason: string };
 function applyLoadedDocument(imported: ImportedDocument, mode: LoadMode): ApplyLoadResult {
   const fileDoc = imported.doc;
   if (mode === "new") {
+    grid.setMiniSizeRegistry([{ id: createId(), width: fileDoc.width, height: fileDoc.height }]);
     grid.reset(fileDoc);
     // 一時パレットは「現在の編集セッション」専用なので、プロジェクトの置き換えで切り離す。
     tempPaletteSwatches = [];
@@ -1691,7 +1694,7 @@ function applyLoadedDocument(imported: ImportedDocument, mode: LoadMode): ApplyL
     grid.addVariant(resizedFileDoc);
   }
   const added = grid.getActive();
-  if (added) added.otherModeDoc = imported.finalDoc;
+  if (added) grid.setInactiveModeDoc(added, "final", imported.finalDoc);
   if (appSettings.defaultLoadSize === "final") grid.setSizeModeForActive("final");
   return { ok: true };
 }
@@ -1787,17 +1790,14 @@ addMenuButton("編集", (container, m) => {
   m.addItem(container, "キャンバスサイズ", () => {
     const active = requireActiveVariant();
     if (!active) return;
-    // 完成サイズ表示中にミニラフ解像度をいじると基準が狂うので、設定は常にミニラフ基準で行う。
-    if (active.sizeMode === "final") grid.setSizeModeForActive("mini");
+    const registry = grid.getMiniSizeRegistry();
+    // 完成サイズ表示中にミニラフサイズ一覧をいじると基準が狂うので、設定は常にミニラフ基準で行う。
+    if (active.sizeMode === "final") grid.setSizeModeForActive(registry[0]?.id ?? "final");
     const doc = active.doc;
-    canvasSizeDialog.show(
-      { miniWidth: doc.width, miniHeight: doc.height, finalWidth: doc.finalWidth, finalHeight: doc.finalHeight, dpi: doc.dpi },
-      (result) => {
-        const newDoc = resizeDocumentToResult(doc, result);
-        if (newDoc === doc) active.widget.render();
-        else grid.resizeActive(newDoc);
-      }
-    );
+    miniSizeListDialog.show({ finalWidth: doc.finalWidth, finalHeight: doc.finalHeight, dpi: doc.dpi, miniSizes: registry }, (result) => {
+      grid.setFinalSizeForActive(result.finalWidth, result.finalHeight, result.dpi);
+      grid.setMiniSizeRegistry(result.miniSizes);
+    });
   });
   m.addItem(container, "消去", () => clearActiveLayer(), shortcuts.clearLayer);
   m.addItem(container, "塗りつぶし", () => fillActiveLayer(), shortcuts.fillLayer);
@@ -1840,6 +1840,7 @@ menuBarEl.appendChild(settingsBtn);
 
 const newDocDialog = new NewDocumentDialog((result) => {
   const newDoc = Document.createDefault(result.miniWidth, result.miniHeight, result.finalWidth, result.finalHeight, result.dpi);
+  grid.setMiniSizeRegistry([{ id: createId(), width: result.miniWidth, height: result.miniHeight }]);
   grid.reset(newDoc);
   // 一時パレットは「現在の編集セッション」専用なので、新規作成で切り離す。
   tempPaletteSwatches = [];
@@ -1984,53 +1985,52 @@ equalizeSizesBtn.textContent = "サイズを揃える";
 equalizeSizesBtn.addEventListener("click", () => grid.equalizeSizes());
 zoomAutoGroup.appendChild(equalizeSizesBtn);
 
-// ミニラフ/完成サイズの表示切替。CLIP STUDIO本番出力に近い解像度で細部を確認・修正したい時に、
-// 一時的にキャンバスを完成サイズへ拡大/縮小する(見た目だけでなく実際に編集もできる)。
+// 登録済みミニラフサイズ+完成サイズの表示切替。CLIP STUDIO本番出力に近い解像度で細部を
+// 確認・修正したい時に、一時的にキャンバスを完成サイズへ拡大/縮小する(見た目だけでなく実際に
+// 編集もできる) — 複数のミニラフサイズを登録していれば、それらの間でも同様に切り替えられる。
 // 1行に収まる時はフィッティング系ボタンの右側に表示されるが、幅が足りない時は2行目または
 // 3行目の先頭に送られる(updateViewBarLayout参照、view-bar-groupでorder制御)。
 const sizeModeGroup = document.createElement("div");
 sizeModeGroup.className = "view-bar-group size-mode-group";
-const miniSizeRadio = document.createElement("input");
-miniSizeRadio.type = "radio";
-miniSizeRadio.name = "size-mode-display";
-miniSizeRadio.id = "size-mode-mini";
-const miniSizeLabel = document.createElement("label");
-miniSizeLabel.htmlFor = "size-mode-mini";
-miniSizeLabel.textContent = "ミニラフ";
-const finalSizeRadio = document.createElement("input");
-finalSizeRadio.type = "radio";
-finalSizeRadio.name = "size-mode-display";
-finalSizeRadio.id = "size-mode-final";
-const finalSizeLabel = document.createElement("label");
-finalSizeLabel.htmlFor = "size-mode-final";
-finalSizeLabel.textContent = "完成サイズ";
-miniSizeRadio.addEventListener("change", () => {
-  if (miniSizeRadio.checked) grid.setSizeModeForActive("mini");
-});
-finalSizeRadio.addEventListener("change", () => {
-  if (finalSizeRadio.checked) grid.setSizeModeForActive("final");
-});
-sizeModeGroup.appendChild(miniSizeRadio);
-sizeModeGroup.appendChild(miniSizeLabel);
-sizeModeGroup.appendChild(finalSizeRadio);
-sizeModeGroup.appendChild(finalSizeLabel);
+const sizeModeSelect = document.createElement("select");
+sizeModeSelect.title = "表示サイズ(ミニラフ/完成)の切替";
+sizeModeSelect.addEventListener("change", () => grid.setSizeModeForActive(sizeModeSelect.value));
+sizeModeGroup.appendChild(sizeModeSelect);
 
 const applySizeModeToAllBtn = document.createElement("button");
 applySizeModeToAllBtn.textContent = "全部に適用";
-applySizeModeToAllBtn.title = "選択中の表示サイズ(ミニラフ/完成)を全バリエーションに適用";
-applySizeModeToAllBtn.addEventListener("click", () => {
-  const mode: SizeMode = finalSizeRadio.checked ? "final" : "mini";
-  grid.setSizeModeForAll(mode);
-});
+applySizeModeToAllBtn.title = "選択中の表示サイズを全バリエーションに適用";
+applySizeModeToAllBtn.addEventListener("click", () => grid.setSizeModeForAll(sizeModeSelect.value));
 sizeModeGroup.appendChild(applySizeModeToAllBtn);
 
 variantViewBarEl.appendChild(sizeModeGroup);
 
-function updateSizeModeDisplay(mode: "mini" | "final"): void {
-  miniSizeRadio.checked = mode === "mini";
-  finalSizeRadio.checked = mode === "final";
+/** 登録済みミニラフサイズ一覧+完成サイズから<option>を作り直す — 一覧の中身が変わった時
+ * (setMiniSizeRegistry)だけ呼べばよく、アクティブなバリエーションの切替では呼ばない
+ * (一覧自体はプロジェクト全体で共有なので変わらない、選択状態だけ変わる)。 */
+function rebuildSizeModeOptions(): void {
+  const registry = grid.getMiniSizeRegistry();
+  sizeModeSelect.innerHTML = "";
+  for (const spec of registry) {
+    const opt = document.createElement("option");
+    opt.value = spec.id;
+    opt.textContent = `${spec.width}×${spec.height}`;
+    sizeModeSelect.appendChild(opt);
+  }
+  const finalOpt = document.createElement("option");
+  finalOpt.value = "final";
+  finalOpt.textContent = "完成サイズ";
+  sizeModeSelect.appendChild(finalOpt);
+}
+function updateSizeModeDisplay(mode: SizeMode): void {
+  sizeModeSelect.value = mode;
 }
 grid.onActiveSizeModeChange = updateSizeModeDisplay;
+grid.onMiniSizeRegistryChange = () => {
+  rebuildSizeModeOptions();
+  const active = grid.getActiveSizeMode();
+  if (active) updateSizeModeDisplay(active);
+};
 
 // 背景色グループ — margin-left:autoで常に現在の行の右端に固定(CSS側)。
 const bgGroup = document.createElement("div");
@@ -2919,6 +2919,7 @@ setBeforeReloadFlush(async () => {
 setupPwaAutoUpdate();
 refreshColorSwatches();
 applyColorToTools(mainColor);
+grid.setMiniSizeRegistry([{ id: createId(), width: DEFAULT_MINI_WIDTH, height: DEFAULT_MINI_HEIGHT }]);
 grid.reset(Document.createDefault(DEFAULT_MINI_WIDTH, DEFAULT_MINI_HEIGHT));
 grid.setPreviewBackground(bgMode === "transparent" ? null : rgbaToCss(bgColor));
 // 鉛筆はリロードごとにクラス定義の初期値(2px)へ戻ってしまうという指摘を受けて、起動時のサイズを

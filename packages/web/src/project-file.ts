@@ -1,7 +1,7 @@
 import { Document, RasterLayer, LayerFolder, LayerNode, RGBA } from "@mini-rough/core";
-import { VariantGrid, SizeMode } from "./variant-grid";
+import { VariantGrid, SizeMode, MiniSizeSpec, createId } from "./variant-grid";
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 
 interface ProjectFileLayerBase {
   id: string;
@@ -31,23 +31,40 @@ interface ProjectFileFolder extends ProjectFileLayerBase {
 
 type ProjectFileNode = ProjectFileRasterLayer | ProjectFileFolder;
 
+/** sizeModeの「他の」表示サイズで保持していた内容(variant.inactiveModes の1エントリ分) —
+ * 新形式の保存先。複数のミニラフサイズ+完成サイズを行き来できるようになったため、かつての
+ * 単一のotherMode*フィールドから「モードごとに1件」の配列へ一般化した。 */
+interface ProjectFileModeEntry {
+  modeId: string;
+  width: number;
+  height: number;
+  activeLayerId: string | null;
+  layers: ProjectFileNode[];
+}
+
 interface ProjectFileVariant {
-  miniWidth: number;
-  miniHeight: number;
+  /** @deprecated 旧形式(複数ミニラフサイズ対応前)の読み込み専用。新規保存ではmodeCache +
+   * トップレベルのminiSizesを使う。 */
+  miniWidth?: number;
+  /** @deprecated 同上。 */
+  miniHeight?: number;
   finalWidth: number;
   finalHeight: number;
   dpi: number;
   zoom: number;
   zoomLocked: boolean;
+  /** 新形式では"final"またはトップレベルminiSizesのid。旧形式では"mini"|"final"の文字列
+   * そのものだったので、読み込み時はこの値だけでは判別できず、resolveLegacySizeMode()で
+   * レジストリと突き合わせて実際のidへ解決する。 */
   sizeMode: SizeMode;
   activeLayerId: string | null;
   layers: ProjectFileNode[];
-  /** sizeModeの「逆」の表示サイズ(ミニラフ⇄完成サイズ)で保持していた内容
-   * (variant.otherModeDoc — 一度もそちら側を表示していなければ存在しない)。これが無いと、
-   * 保存→読み込みを挟むたびにそちら側の描画内容が失われ、次に表示したときにもう片方から
-   * 再サンプルされた荒い見た目になってしまう。 */
+  /** @deprecated 旧形式(ミニラフ⇄完成サイズの二値だけだった頃)の「逆」側の内容。読み込み専用。 */
   otherModeActiveLayerId?: string | null;
+  /** @deprecated 同上。 */
   otherModeLayers?: ProjectFileNode[];
+  /** 新形式: このバリエーションの非アクティブな各モードの内容(variant.inactiveModesそのまま)。 */
+  modeCache?: ProjectFileModeEntry[];
 }
 
 /** 名前付きパレット(一時パレットではない方)は2026-11以降プロジェクトファイルには含めない —
@@ -56,6 +73,10 @@ interface ProjectFileVariant {
  * いても、JSON.parseは型チェックをしないため単に無視されるだけで問題にならない。 */
 export interface ProjectFileData {
   formatVersion: number;
+  /** プロジェクト全体で共有する、登録済みミニラフサイズの一覧(variant-grid.tsの
+   * VariantGrid.miniSizeRegistry)。旧形式の保存ファイルには無い(undefined) — その場合は
+   * 読み込み時に各バリエーションのminiWidth/miniHeightから合成する(migrateLegacyRegistry)。 */
+  miniSizes?: MiniSizeSpec[];
   mainColor: RGBA;
   subColor: RGBA;
   bgColor: RGBA;
@@ -159,6 +180,7 @@ export async function serializeProject(grid: VariantGrid, ui: ProjectUiState): P
   const activeIndex = Math.max(0, variants.findIndex((v) => v === grid.getActive()));
   const data: ProjectFileData = {
     formatVersion: FORMAT_VERSION,
+    miniSizes: grid.getMiniSizeRegistry(),
     mainColor: ui.mainColor,
     subColor: ui.subColor,
     bgColor: ui.bgColor,
@@ -168,8 +190,6 @@ export async function serializeProject(grid: VariantGrid, ui: ProjectUiState): P
     activeVariantIndex: activeIndex,
     activeToolId: ui.activeToolId,
     variants: variants.map((v) => ({
-      miniWidth: v.miniWidth,
-      miniHeight: v.miniHeight,
       finalWidth: v.doc.finalWidth,
       finalHeight: v.doc.finalHeight,
       dpi: v.doc.dpi,
@@ -178,8 +198,13 @@ export async function serializeProject(grid: VariantGrid, ui: ProjectUiState): P
       sizeMode: v.sizeMode,
       activeLayerId: v.doc.activeLayerId,
       layers: v.doc.layers.map(serializeLayerNode),
-      otherModeActiveLayerId: v.otherModeDoc?.activeLayerId ?? null,
-      otherModeLayers: v.otherModeDoc?.layers.map(serializeLayerNode)
+      modeCache: Array.from(v.inactiveModes.entries()).map(([modeId, entry]) => ({
+        modeId,
+        width: entry.doc.width,
+        height: entry.doc.height,
+        activeLayerId: entry.doc.activeLayerId,
+        layers: entry.doc.layers.map(serializeLayerNode)
+      }))
     }))
   };
   return JSON.stringify(data);
@@ -187,37 +212,90 @@ export async function serializeProject(grid: VariantGrid, ui: ProjectUiState): P
 
 export interface RestoredProject {
   data: ProjectFileData;
-  docs: { doc: Document; zoom: number; zoomLocked: boolean; otherModeDoc: Document | null }[];
+  /** 新形式のminiSizesフィールドがあればそのまま、無ければ(旧形式)各バリエーションの
+   * miniWidth/miniHeightから合成したもの。常に1件以上。main.tsはこれをそのまま
+   * grid.setMiniSizeRegistry()へ渡す。 */
+  miniSizes: MiniSizeSpec[];
+  docs: {
+    doc: Document;
+    zoom: number;
+    zoomLocked: boolean;
+    /** resolveLegacySizeMode()で解決済みの実際のid("final"またはminiSizesのid)。 */
+    sizeMode: SizeMode;
+    inactiveModes: Map<string, Document>;
+  }[];
 }
 
-/** Rebuilds every variant's Document (at whichever resolution — mini or final — it was displayed
- * in when saved) from project JSON, plus the OTHER resolution's Document if it was saved (see
- * ProjectFileVariant.otherModeLayers) — callers (main.ts) must assign the latter onto the
- * restored Variant's otherModeDoc themselves, since only they build the Variant. Does not touch
- * the VariantGrid itself; callers are responsible for resetting the grid and re-adding each
- * document, since only they know how to wire up a fresh CanvasWidget's callbacks. */
+/** 旧形式(複数ミニラフサイズ対応前)の保存ファイルから、各バリエーションのminiWidth/
+ * miniHeightをもとに共有レジストリを合成する。同じ(width,height)の組は1件にまとめる。 */
+function migrateLegacyRegistry(data: ProjectFileData): MiniSizeSpec[] {
+  if (data.miniSizes && data.miniSizes.length > 0) return data.miniSizes;
+  const registry: MiniSizeSpec[] = [];
+  const seen = new Set<string>();
+  for (const v of data.variants) {
+    if (v.miniWidth == null || v.miniHeight == null) continue;
+    const key = `${v.miniWidth}x${v.miniHeight}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    registry.push({ id: createId(), width: v.miniWidth, height: v.miniHeight });
+  }
+  if (registry.length === 0) registry.push({ id: createId(), width: 60, height: 50 });
+  return registry;
+}
+
+/** 新形式のsizeModeは既にid("final"または共有レジストリのid)そのものなのでそのまま返す。
+ * 旧形式(リテラル文字列"mini"|"final")だけ、保存されていたminiWidth/miniHeightと一致する
+ * レジストリのエントリへ解決し直す。 */
+function resolveLegacySizeMode(v: ProjectFileVariant, registry: MiniSizeSpec[]): SizeMode {
+  if (v.sizeMode !== "mini") return v.sizeMode;
+  if (v.miniWidth != null && v.miniHeight != null) {
+    const match = registry.find((s) => s.width === v.miniWidth && s.height === v.miniHeight);
+    if (match) return match.id;
+  }
+  return registry[0]?.id ?? "final";
+}
+
+function sizeOfMode(mode: SizeMode, v: ProjectFileVariant, registry: MiniSizeSpec[]): { width: number; height: number } {
+  if (mode === "final") return { width: v.finalWidth, height: v.finalHeight };
+  const spec = registry.find((s) => s.id === mode);
+  return spec ? { width: spec.width, height: spec.height } : { width: v.finalWidth, height: v.finalHeight };
+}
+
+/** Rebuilds every variant's Document (at whichever resolution it was displayed in when saved),
+ * plus every OTHER resolution's Document that was cached at save time (see
+ * ProjectFileVariant.modeCache、旧形式ではotherModeLayers) — callers (main.ts) must assign these
+ * onto the restored Variant themselves, since only they build the Variant. Does not touch the
+ * VariantGrid itself; callers are responsible for resetting the grid and re-adding each document,
+ * since only they know how to wire up a fresh CanvasWidget's callbacks. */
 export async function deserializeProject(json: string): Promise<RestoredProject> {
   const data: ProjectFileData = JSON.parse(json);
+  const miniSizes = migrateLegacyRegistry(data);
   const docs = await Promise.all(
     data.variants.map(async (v) => {
-      const width = v.sizeMode === "final" ? v.finalWidth : v.miniWidth;
-      const height = v.sizeMode === "final" ? v.finalHeight : v.miniHeight;
+      const sizeMode = resolveLegacySizeMode(v, miniSizes);
+      const { width, height } = sizeOfMode(sizeMode, v, miniSizes);
       const doc = new Document(width, height, v.finalWidth, v.finalHeight, v.dpi);
       doc.layers = await Promise.all(v.layers.map((layer) => deserializeLayerNode(layer, width, height)));
       doc.activeLayerId = v.activeLayerId;
 
-      let otherModeDoc: Document | null = null;
-      if (v.otherModeLayers) {
-        const otherWidth = v.sizeMode === "final" ? v.miniWidth : v.finalWidth;
-        const otherHeight = v.sizeMode === "final" ? v.miniHeight : v.finalHeight;
-        otherModeDoc = new Document(otherWidth, otherHeight, v.finalWidth, v.finalHeight, v.dpi);
-        otherModeDoc.layers = await Promise.all(
-          v.otherModeLayers.map((layer) => deserializeLayerNode(layer, otherWidth, otherHeight))
-        );
-        otherModeDoc.activeLayerId = v.otherModeActiveLayerId ?? null;
+      const inactiveModes = new Map<string, Document>();
+      if (v.modeCache) {
+        for (const entry of v.modeCache) {
+          const d = new Document(entry.width, entry.height, v.finalWidth, v.finalHeight, v.dpi);
+          d.layers = await Promise.all(entry.layers.map((layer) => deserializeLayerNode(layer, entry.width, entry.height)));
+          d.activeLayerId = entry.activeLayerId;
+          inactiveModes.set(entry.modeId, d);
+        }
+      } else if (v.otherModeLayers) {
+        const otherMode = sizeMode === "final" ? resolveLegacySizeMode({ ...v, sizeMode: "mini" }, miniSizes) : "final";
+        const { width: otherWidth, height: otherHeight } = sizeOfMode(otherMode, v, miniSizes);
+        const d = new Document(otherWidth, otherHeight, v.finalWidth, v.finalHeight, v.dpi);
+        d.layers = await Promise.all(v.otherModeLayers.map((layer) => deserializeLayerNode(layer, otherWidth, otherHeight)));
+        d.activeLayerId = v.otherModeActiveLayerId ?? null;
+        inactiveModes.set(otherMode, d);
       }
-      return { doc, zoom: v.zoom, zoomLocked: v.zoomLocked, otherModeDoc };
+      return { doc, zoom: v.zoom, zoomLocked: v.zoomLocked, sizeMode, inactiveModes };
     })
   );
-  return { data, docs };
+  return { data, miniSizes, docs };
 }
