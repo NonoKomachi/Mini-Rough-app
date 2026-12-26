@@ -1,6 +1,7 @@
 import { Document } from "../document";
 import { DragTool } from "./tool";
 import { SelectionMask, maskHasSelection, getMaskBounds } from "../selection";
+import { blendPixelOver } from "../rendering";
 
 /** CLIP STUDIO-style move: drags either the selected region's content (the selection mask moves
  * along with it) or, with no selection, the whole active layer's pixels — restore-then-redraw
@@ -83,10 +84,10 @@ export class MoveTool implements DragTool {
         const dstIdx = dstY * width + dstX;
         const srcPi = srcIdx * 4;
         const dstPi = dstIdx * 4;
-        pixels[dstPi] = preDragPixels[srcPi];
-        pixels[dstPi + 1] = preDragPixels[srcPi + 1];
-        pixels[dstPi + 2] = preDragPixels[srcPi + 2];
-        pixels[dstPi + 3] = preDragPixels[srcPi + 3];
+        // 単純代入(上書き)ではなくアルファブレンドする — 移動先に選択範囲外の描画内容がある場合、
+        // 移動中の塊の透明/半透明なピクセルがそれを不透明ピクセルで上書き消去してしまう不具合の
+        // 修正(src.aが低いほど下地=移動先の元の内容が透けて見える、通常のアルファ合成と同じ挙動)。
+        blendPixelOver(pixels, dstPi, preDragPixels, srcPi);
         newMask[dstIdx] = 255;
       }
     }

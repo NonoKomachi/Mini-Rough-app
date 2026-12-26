@@ -62,6 +62,37 @@ function compositeOver(dst: Uint8ClampedArray, src: Uint8ClampedArray, opacity: 
   }
 }
 
+/** 単一ピクセルの、不透明度/合成モード無し(＝opacity=1・通常合成)の"src over dst"アルファ
+ * ブレンド。`compositeOver`と同じ数式だが、バッファ全体ではなく任意の1ピクセルだけに対して
+ * 呼べるよう切り出したもの — MoveTool(選択範囲移動)が、移動した塊を移動先へ書き込む際に
+ * 使う。srcが完全透明なら何もしない(dstをそのまま残す)ため、移動した塊の透明/半透明な部分が
+ * 移動先に元からあった描画内容を不透明ピクセルで上書き消去してしまう不具合を避けられる。
+ * dstを直接書き換える。 */
+export function blendPixelOver(dst: Uint8ClampedArray, dstPi: number, src: Uint8ClampedArray, srcPi: number): void {
+  const srcA = src[srcPi + 3] / 255;
+  if (srcA <= 0) return;
+  if (dst[dstPi + 3] === 255) {
+    dst[dstPi] = src[srcPi] * srcA + dst[dstPi] * (1 - srcA);
+    dst[dstPi + 1] = src[srcPi + 1] * srcA + dst[dstPi + 1] * (1 - srcA);
+    dst[dstPi + 2] = src[srcPi + 2] * srcA + dst[dstPi + 2] * (1 - srcA);
+    dst[dstPi + 3] = 255;
+    return;
+  }
+  const dstA = dst[dstPi + 3] / 255;
+  const outA = srcA + dstA * (1 - srcA);
+  if (outA <= 0) {
+    dst[dstPi] = 0;
+    dst[dstPi + 1] = 0;
+    dst[dstPi + 2] = 0;
+    dst[dstPi + 3] = 0;
+    return;
+  }
+  for (let c = 0; c < 3; c++) {
+    dst[dstPi + c] = (src[srcPi + c] * srcA + dst[dstPi + c] * dstA * (1 - srcA)) / outA;
+  }
+  dst[dstPi + 3] = outA * 255;
+}
+
 /** Multiplies `buf`'s alpha by the layer's mask luma (red channel; mask paint is always grayscale)
  * and, if the layer clips to the one below, by `baseBuffer`'s alpha too. Mutates `buf` in place —
  * callers must pass a buffer that's safe to mutate (a folder's composed result, or a layer's own
