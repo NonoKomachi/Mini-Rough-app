@@ -34,6 +34,8 @@ export type ActionId =
   | "freeTransform"
   | "changeColor"
   | "changeBrushSize"
+  | "increaseBrushSize"
+  | "decreaseBrushSize"
   | "newVariant"
   | "deleteVariant"
   // 選択範囲
@@ -92,6 +94,8 @@ export const SHORTCUT_DEFS: Record<ActionId, ShortcutDef> = {
   freeTransform: { label: "自由変形", group: "edit" },
   changeColor: { label: "色変更", group: "edit" },
   changeBrushSize: { label: "ブラシサイズ変更", group: "edit" },
+  increaseBrushSize: { label: "ブラシサイズを大きく", group: "edit" },
+  decreaseBrushSize: { label: "ブラシサイズを小さく", group: "edit" },
   newVariant: { label: "新規バリエーション追加", group: "edit" },
   deleteVariant: { label: "バリエーション削除", group: "edit" },
 
@@ -139,6 +143,8 @@ export const DEFAULT_SHORTCUTS: Record<ActionId, string> = {
   freeTransform: "Ctrl+Shift+T",
   changeColor: "Alt+C",
   changeBrushSize: "Alt+B",
+  increaseBrushSize: "]",
+  decreaseBrushSize: "[",
   newVariant: "Ctrl+N",
   deleteVariant: "Ctrl+Shift+Delete",
 

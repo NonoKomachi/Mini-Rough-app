@@ -1,6 +1,6 @@
 // Mini-rough canvases can run up to roughly 500px on the long side (bigger/more detailed
 // compositions), so presets go well past the old 64px ceiling.
-const PRESET_SIZES = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 100, 128, 160, 200, 256, 320, 400, 500];
+export const PRESET_SIZES = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 100, 128, 160, 200, 256, 320, 400, 500];
 const MAX_DOT_PX = 40;
 
 export class SizePresetDialog {

@@ -47,7 +47,7 @@ import { ColorDialog } from "./color-dialog";
 import { NamedPalette } from "./color-picker";
 import { loadCachedPalettes, saveCachedPalettes } from "./palette-cache";
 import { PaletteManagerDialog } from "./palette-manager-dialog";
-import { SizePresetDialog } from "./size-preset-dialog";
+import { SizePresetDialog, PRESET_SIZES } from "./size-preset-dialog";
 import { AboutDialog } from "./about-dialog";
 import { HelpDialog } from "./help-dialog";
 import { exportDocumentAs, extensionFor } from "./export-helpers";
@@ -952,6 +952,20 @@ function openBrushSizeDialog(): void {
       updatePenSizeUI();
     }
   });
+}
+
+/** ブラシサイズパレット(PRESET_SIZES、ブラシサイズダイアログと同じ一覧)に沿って1段階
+ * 大きく/小さくする。一覧に無い半端な値の時も、直近の上/下のプリセットへ飛ぶ。 */
+function stepBrushSize(direction: 1 | -1): void {
+  const tool = tools[activeId];
+  if (!hasSize(tool)) return;
+  const current = tool.size;
+  const next =
+    direction > 0
+      ? PRESET_SIZES.find((s) => s > current)
+      : [...PRESET_SIZES].reverse().find((s) => s < current);
+  tool.size = next ?? (direction > 0 ? PRESET_SIZES[PRESET_SIZES.length - 1] : PRESET_SIZES[0]);
+  updatePenSizeUI();
 }
 
 // ---------------------------------------------------------------------------
@@ -2578,6 +2592,8 @@ const shortcutActions: Record<ActionId, () => void> = {
   freeTransform: () => startFreeTransform(),
   changeColor: () => openColorDialogFor(lastColorSlot),
   changeBrushSize: () => openBrushSizeDialog(),
+  increaseBrushSize: () => stepBrushSize(1),
+  decreaseBrushSize: () => stepBrushSize(-1),
   newVariant: () => grid.addVariantLikeActive(),
   deleteVariant: () => deleteActiveVariant(),
 
