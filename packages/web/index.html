@@ -4,6 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ミニラフ小町</title>
+    <!-- ブラウザのタブ/ブックマーク用アイコン。以前は<link rel="icon">自体が無く、GitHub Pages
+         (サブパス配信)では暗黙のfavicon.ico要求がサイトルート(.../favicon.ico)へ飛んで404に
+         なるため、タブにアイコンが一切表示されていなかった。vite-plugin-pwaが自動で入れてくれる
+         のはmanifest.webmanifestへのリンクだけで、favicon/apple-touch-iconは別途必要。 -->
+    <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-512.png" />
     <style>
       html, body {
         margin: 0;
