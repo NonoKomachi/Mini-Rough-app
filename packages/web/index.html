@@ -243,21 +243,25 @@
            が、その場合はその行全体が横スクロール対象になる(#variant-view-barは折り返し可)。 */
         flex-wrap: nowrap;
       }
-      /* 既定(1行に収まる場合)の並び順: 操作 → 倍率スライダー → 自動倍率調節 → サイズ切替 → 背景色 */
+      /* 既定(1行に収まる場合)の並び順: 操作 → 倍率スライダー → 表示回転 → 自動倍率調節 →
+         サイズ切替 → 背景色 */
       .view-bar-actions-group {
         order: 1;
       }
       .view-bar-zoom-group {
         order: 2;
       }
-      .view-bar-zoom-auto-group {
+      .view-bar-rotate-group {
         order: 3;
       }
-      .size-mode-group.view-bar-group {
+      .view-bar-zoom-auto-group {
         order: 4;
       }
-      .view-bar-bg-group {
+      .size-mode-group.view-bar-group {
         order: 5;
+      }
+      .view-bar-bg-group {
+        order: 6;
         margin-left: auto;
       }
       /* 行の折り返し位置を指定する幅0のスペーサー。グループ自体にflex-basis:100%を付けると
@@ -275,7 +279,7 @@
         overflow: hidden;
         order: 99;
       }
-      /* 2行: 1行目=操作+サイズ切替+背景色 / 2行目=倍率スライダー+自動倍率調節 */
+      /* 2行: 1行目=操作+サイズ切替+背景色 / 2行目=倍率スライダー+表示回転+自動倍率調節 */
       .layout-2line .view-bar-actions-group {
         order: 1;
       }
@@ -293,10 +297,13 @@
       .layout-2line .view-bar-zoom-group {
         order: 5;
       }
-      .layout-2line .view-bar-zoom-auto-group {
+      .layout-2line .view-bar-rotate-group {
         order: 6;
       }
-      /* 3行: 1行目=操作+背景色 / 2行目=サイズ切替+倍率スライダー / 3行目=自動倍率調節 */
+      .layout-2line .view-bar-zoom-auto-group {
+        order: 7;
+      }
+      /* 3行: 1行目=操作+背景色 / 2行目=サイズ切替+倍率スライダー / 3行目=表示回転+自動倍率調節 */
       .layout-3line .view-bar-actions-group {
         order: 1;
       }
@@ -318,8 +325,11 @@
         order: 6;
         flex-basis: 100%;
       }
-      .layout-3line .view-bar-zoom-auto-group {
+      .layout-3line .view-bar-rotate-group {
         order: 7;
+      }
+      .layout-3line .view-bar-zoom-auto-group {
+        order: 8;
       }
       /* :not(.color-swatch) so this generic toolbar-button background doesn't win (by ID
          specificity) over a swatch's own background — e.g. the checkerboard pattern on
@@ -344,6 +354,24 @@
         width: 120px;
       }
       #variant-view-bar .zoom-group .zoom-number {
+        width: 3.4em;
+        background: #3a3a3a;
+        border: 1px solid #555;
+        border-radius: 3px;
+        color: #eee;
+        font-size: 12px;
+        padding: 3px 4px;
+      }
+      #variant-view-bar .rotate-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+      }
+      #variant-view-bar .rotate-group input[type="range"] {
+        width: 120px;
+      }
+      #variant-view-bar .rotate-group .rotate-number {
         width: 3.4em;
         background: #3a3a3a;
         border: 1px solid #555;
@@ -757,6 +785,10 @@
         background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
         touch-action: none;
         border: 1px solid #555;
+        /* CanvasWidget.setRotation()のtransform: rotate()は中心を軸に回す前提(キャンバス中央
+           基準でクライアント座標を逆回転するtoDocCoords()と対応させるため)。HTML要素の既定値も
+           center centerだが、意図を明示するため固定しておく。 */
+        transform-origin: center;
       }
 
       /* ---- Layer panel ---- */
@@ -1622,6 +1654,17 @@
           font-size: 11px;
           padding: 2px 3px;
         }
+        #variant-view-bar .rotate-group {
+          gap: 2px;
+          font-size: 11px;
+        }
+        #variant-view-bar .rotate-group input[type="range"] {
+          width: 48px;
+        }
+        #variant-view-bar .rotate-group .rotate-number {
+          font-size: 11px;
+          padding: 2px 3px;
+        }
         /* ミニラフ/完成サイズの切替は横幅を特に食うため(ラジオ2個+ラベル2個+ボタン)、
            倍率グループ(zoom-group)と同じ行に収まるようここだけさらに切り詰める。 */
         #variant-view-bar .size-mode-group {
@@ -1815,6 +1858,9 @@
           font-size: 10px;
         }
         #variant-view-bar .zoom-group input[type="range"] {
+          width: 40px;
+        }
+        #variant-view-bar .rotate-group input[type="range"] {
           width: 40px;
         }
         #variant-view-bar .size-mode-group button {

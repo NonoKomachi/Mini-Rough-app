@@ -1195,6 +1195,7 @@ async function loadProjectFromJson(text: string, clearCache = true): Promise<voi
       grid.setInactiveModeDocs(variant, d.inactiveModes);
       variant.widget.setZoom(d.zoom);
       grid.setZoomLockedFor(variant, d.zoomLocked);
+      variant.widget.setRotation(d.rotation);
     });
 
     const activeIndex = Math.max(0, Math.min(variants.length - 1, restored.data.activeVariantIndex));
@@ -1887,10 +1888,10 @@ const batchExportDialog = new BatchExportDialog(async (result, count) => {
 
 // ---------------------------------------------------------------------------
 // Persistent variant / view bar (below the menu bar, above the tools)
-//   役割ごとに5グループに分け、幅に応じて1〜3行に折り返す(updateViewBarLayout参照)。
+//   役割ごとに6グループに分け、幅に応じて1〜3行に折り返す(updateViewBarLayout参照)。
 //   1行目: バリエーション操作(view-bar-actions-group) / 背景色(view-bar-bg-group、右端固定)
 //   2行目: ミニラフ・完成サイズ切替(size-mode-group) / 倍率スライダー・数値(view-bar-zoom-group)
-//   3行目: 等倍・フィッティング系の自動倍率調節(view-bar-zoom-auto-group)
+//   3行目: 表示回転(view-bar-rotate-group) / 等倍・フィッティング系の自動倍率調節(view-bar-zoom-auto-group)
 //   すべて1行に収まる時は actions → zoom → zoomAuto → sizeMode → bg の順に並ぶ。
 // ---------------------------------------------------------------------------
 const actionsGroup = document.createElement("div");
@@ -1958,6 +1959,73 @@ function updateZoomDisplay(zoom: number): void {
   zoomNumberInput.value = String(zoom);
 }
 grid.onActiveZoomChange = updateZoomDisplay;
+
+// キャンバスの表示だけを回転する(ドキュメントの中身・ピクセルは一切変わらない、CLIP STUDIOの
+// 「回転」ビュー相当)。-180〜180度のスライダー+小数点第一位までの数値入力に加え、90度/-90度/
+// 0度に戻すボタンを用意する。
+const rotateGroup = document.createElement("div");
+rotateGroup.className = "rotate-group view-bar-group view-bar-rotate-group";
+variantViewBarEl.appendChild(rotateGroup);
+const rotateLabel = document.createElement("span");
+rotateLabel.textContent = "回転";
+const rotateSlider = document.createElement("input");
+rotateSlider.type = "range";
+rotateSlider.min = "-180";
+rotateSlider.max = "180";
+rotateSlider.step = "1";
+rotateSlider.addEventListener("input", () => {
+  grid.getActive()?.widget.setRotation(Number(rotateSlider.value));
+});
+const rotateNumberInput = document.createElement("input");
+rotateNumberInput.type = "number";
+rotateNumberInput.className = "rotate-number";
+rotateNumberInput.min = "-180";
+rotateNumberInput.max = "180";
+rotateNumberInput.step = "5";
+rotateNumberInput.addEventListener("input", () => {
+  const value = Number(rotateNumberInput.value);
+  if (Number.isNaN(value)) return;
+  grid.getActive()?.widget.setRotation(value);
+});
+const rotateSuffix = document.createElement("span");
+rotateSuffix.textContent = "°";
+rotateGroup.appendChild(rotateLabel);
+rotateGroup.appendChild(rotateSlider);
+rotateGroup.appendChild(rotateNumberInput);
+rotateGroup.appendChild(rotateSuffix);
+
+/** 90度/-90度ボタン用 — setRotationはクランプするだけ(範囲外への折り返しはしない、スライダーを
+ * 端まで動かした時に符号が静かに反転する驚きを避けるため)なので、180度を超えて回り込ませる
+ * 処理はここで行う(例: 170+90→-100、-170-90→100)。 */
+function rotateActiveBy(delta: number): void {
+  const widget = grid.getActive()?.widget;
+  if (!widget) return;
+  let next = widget.getRotation() + delta;
+  if (next > 180) next -= 360;
+  if (next < -180) next += 360;
+  widget.setRotation(next);
+}
+
+const rotate90Btn = document.createElement("button");
+rotate90Btn.textContent = "90°回転";
+rotate90Btn.addEventListener("click", () => rotateActiveBy(90));
+rotateGroup.appendChild(rotate90Btn);
+
+const rotateMinus90Btn = document.createElement("button");
+rotateMinus90Btn.textContent = "-90°回転";
+rotateMinus90Btn.addEventListener("click", () => rotateActiveBy(-90));
+rotateGroup.appendChild(rotateMinus90Btn);
+
+const rotateResetBtn = document.createElement("button");
+rotateResetBtn.textContent = "0°に戻す";
+rotateResetBtn.addEventListener("click", () => grid.getActive()?.widget.setRotation(0));
+rotateGroup.appendChild(rotateResetBtn);
+
+function updateRotationDisplay(rotation: number): void {
+  rotateSlider.value = String(rotation);
+  rotateNumberInput.value = String(rotation);
+}
+grid.onActiveRotationChange = updateRotationDisplay;
 
 // 等倍・フィッティング系(自動で倍率を決める操作)はまとめてview-bar-zoom-auto-groupに入れ、
 // 手動指定の倍率スライダー(zoomGroup)とは別の折り返し単位にする(3行目に送られる対象)。
@@ -2084,9 +2152,9 @@ bgGroup.appendChild(bgColorSwatch);
 bgGroup.appendChild(bgTransparentSwatch);
 
 // 幅に応じて1〜3行に折り返す。
-//   1行: actions + zoom + zoomAuto + sizeMode + bg がすべて収まる。
-//   2行目: actions + sizeMode + bg / 2行目: zoom + zoomAuto
-//   3行: 1行目: actions + bg / 2行目: sizeMode + zoom / 3行目: zoomAuto
+//   1行: actions + zoom + rotate + zoomAuto + sizeMode + bg がすべて収まる。
+//   2行: 1行目: actions + sizeMode + bg / 2行目: zoom + rotate + zoomAuto
+//   3行: 1行目: actions + bg / 2行目: sizeMode + zoom / 3行目: rotate + zoomAuto
 function updateViewBarLayout(): void {
   // 判定の前に一旦解除してから幅を測る — layout-2line/3line(flex-basis:100%)が付いたままだと
   // scrollWidthが「現在表示されている(コンテナ幅に広がった)幅」を返してしまい、一度折り返したら
@@ -2095,16 +2163,17 @@ function updateViewBarLayout(): void {
   const gap = 8; // #variant-view-barのgapと合わせる
   const actionsW = actionsGroup.scrollWidth;
   const zoomW = zoomGroup.scrollWidth;
+  const rotateW = rotateGroup.scrollWidth;
   const zoomAutoW = zoomAutoGroup.scrollWidth;
   const sizeModeW = sizeModeGroup.scrollWidth;
   const bgW = bgGroup.scrollWidth;
   const containerW = variantViewBarEl.clientWidth;
 
-  const oneLineTotal = actionsW + zoomW + zoomAutoW + sizeModeW + bgW + gap * 4;
+  const oneLineTotal = actionsW + zoomW + rotateW + zoomAutoW + sizeModeW + bgW + gap * 5;
   if (oneLineTotal <= containerW) return;
 
   const twoLineRow1 = actionsW + sizeModeW + bgW + gap * 2;
-  const twoLineRow2 = zoomW + zoomAutoW + gap;
+  const twoLineRow2 = zoomW + rotateW + zoomAutoW + gap * 2;
   if (twoLineRow1 <= containerW && twoLineRow2 <= containerW) {
     variantViewBarEl.classList.add("layout-2line");
     return;

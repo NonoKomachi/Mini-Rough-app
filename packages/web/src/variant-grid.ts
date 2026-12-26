@@ -101,6 +101,10 @@ export class VariantGrid {
   onHistoryChange: (() => void) | null = null;
   /** Fired whenever the ACTIVE variant's zoom changes (including switching to a different active variant) — refresh the persistent zoom display here. */
   onActiveZoomChange: ((zoom: number) => void) | null = null;
+  /** Fired whenever the ACTIVE variant's表示回転(キャンバスの見た目だけの回転、ドキュメントの
+   * 中身は変わらない)が変わった時(アクティブなバリエーションの切替を含む) — 永続表示用の
+   * 回転スライダー/数値入力をここで更新する。 */
+  onActiveRotationChange: ((rotation: number) => void) | null = null;
   /** Right-click eyedropper (any tool) or the eyedropper tool itself picked a color. */
   onColorPick: ((color: RGBA) => void) | null = null;
   /** Fired whenever the ACTIVE variant's size mode changes, including switching to a different
@@ -229,6 +233,9 @@ export class VariantGrid {
       // 変更でも常に最新の状態にしておくため)。
       this.resetGridSlack();
       if (this.activeId === variant.id) this.onActiveZoomChange?.(zoom);
+    };
+    widget.onRotationChange = (rotation) => {
+      if (this.activeId === variant.id) this.onActiveRotationChange?.(rotation);
     };
     widget.onColorPick = (color) => this.onColorPick?.(color);
     widget.onUndoGesture = () => this.undoActive();
@@ -419,6 +426,9 @@ export class VariantGrid {
       // 変更でも常に最新の状態にしておくため)。
       this.resetGridSlack();
       if (this.activeId === variant.id) this.onActiveZoomChange?.(zoom);
+    };
+    widget.onRotationChange = (rotation) => {
+      if (this.activeId === variant.id) this.onActiveRotationChange?.(rotation);
     };
     widget.onColorPick = (color) => this.onColorPick?.(color);
     widget.onUndoGesture = () => this.undoActive();
@@ -624,6 +634,7 @@ export class VariantGrid {
     if (active) {
       this.onActiveChange(active.doc, active.widget);
       this.onActiveZoomChange?.(active.widget.getZoom());
+      this.onActiveRotationChange?.(active.widget.getRotation());
       this.onActiveSizeModeChange?.(active.sizeMode);
     }
     this.onHistoryChange?.();

@@ -30,6 +30,10 @@ const FALLBACK_DISPLAY_HEIGHT = 500;
 // 完成サイズ(数千px級)をウィンドウに収めるには等倍未満への縮小が必須なのでMIN_ZOOMは1ではない。
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
+// キャンバスの「表示だけ」の回転(ドキュメントの中身は一切変わらない、CLIP STUDIOの回転ビュー
+// 相当)の範囲。ユーザー指定の仕様どおり-180〜180度。
+const MIN_ROTATION = -180;
+const MAX_ROTATION = 180;
 // ホイール/+-ボタン1段階あたりの倍率(等倍以上の整数刻みだと0.05〜1の範囲が扱えないため、
 // 加算ではなく乗算のステップにして範囲全体をなめらかにカバーする)。
 const ZOOM_STEP_FACTOR = 1.25;
@@ -78,6 +82,9 @@ export class CanvasWidget {
    * 縦長レイアウト時にmain.tsがtrueにして、スマホの指描画を有効にする。 */
   private touchEditingEnabled = false;
   private zoomLocked = false;
+  /** 表示だけの回転角度(度、-180〜180、小数点第一位まで) — doc.width/heightやレイヤーの
+   * pixelsは一切変更しない、純粋な見た目(CSS transform)上の回転。 */
+  private rotation = 0;
   private transformSession: TransformSession | null = null;
   private activeHandle: HandleKind | null = null;
   private transformDragStart: Point | null = null;
@@ -85,6 +92,8 @@ export class CanvasWidget {
    * panel UI refreshes its numeric fields here. */
   onTransformChange: (() => void) | null = null;
   onZoomChange: ((zoom: number) => void) | null = null;
+  /** Fired whenever the display-only rotation changes (setRotation). */
+  onRotationChange: ((rotation: number) => void) | null = null;
   /** Fired once per stroke, before the tool mutates anything — used to push undo snapshots. */
   onBeforeStroke: (() => void) | null = null;
   /** Fired before a wheel/pinch-triggered zoom — used to drop out of auto-fit mode, the same way
@@ -201,6 +210,22 @@ export class CanvasWidget {
     this.onZoomChange?.(this.zoom);
   }
 
+  getRotation(): number {
+    return this.rotation;
+  }
+
+  /** キャンバスの見た目だけを回転する(ドキュメントの中身・ピクセルは一切変更しない)。
+   * -180〜180度にクランプし、小数点第一位までに丸める。90度/-90度ボタンによる範囲外への
+   * 折り返し(例: 180+90→-90)は呼び出し側(main.ts)の責務 — ここでは単純にクランプするだけ
+   * なので、スライダーをちょうど180/-180へドラッグした時に静かに符号が反転するような
+   * 驚きが無い。 */
+  setRotation(deg: number): void {
+    const clamped = Math.max(MIN_ROTATION, Math.min(MAX_ROTATION, deg));
+    this.rotation = Math.round(clamped * 10) / 10;
+    this.visible.style.transform = this.rotation === 0 ? "" : `rotate(${this.rotation}deg)`;
+    this.onRotationChange?.(this.rotation);
+  }
+
   /** While locked, setZoom() (and therefore the slider, number input, actual-size, every fit
    * mode, pinch, and wheel zoom — all of them funnel through setZoom) becomes a no-op for this
    * canvas's zoom level. */
@@ -252,10 +277,27 @@ export class CanvasWidget {
     this.container.style.height = `${this.visible.height}px`;
   }
 
+  /** クライアント座標→ドキュメント(キャンバス内ピクセル)座標の変換。回転(setRotation、
+   * CSS transformによる見た目だけの回転)がかかっていると`getBoundingClientRect()`は回転後の
+   * 外接矩形を返す(回転角が90度の倍数でない限り元の幅/高さとは一致しない)ため、まず矩形の
+   * 中心(回転の軸なので回転前後で位置は変わらない)を基準にスクリーン座標を逆回転させ、
+   * レイアウトサイズ(offsetWidth/offsetHeight、transformはレイアウトに影響しないため常に
+   * 回転前の値)でスケールする。回転角0の時は数学的に元の式と完全に一致する。 */
   private toDocCoords(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.visible.getBoundingClientRect();
-    const x = ((clientX - rect.left) * (this.visible.width / rect.width)) / this.zoom;
-    const y = ((clientY - rect.top) * (this.visible.height / rect.height)) / this.zoom;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const cssWidth = this.visible.offsetWidth;
+    const cssHeight = this.visible.offsetHeight;
+    const rad = (-this.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const localX = dx * cos - dy * sin + cssWidth / 2;
+    const localY = dx * sin + dy * cos + cssHeight / 2;
+    const x = (localX * (this.visible.width / cssWidth)) / this.zoom;
+    const y = (localY * (this.visible.height / cssHeight)) / this.zoom;
     return { x, y };
   }
 

@@ -53,6 +53,9 @@ interface ProjectFileVariant {
   dpi: number;
   zoom: number;
   zoomLocked: boolean;
+  /** キャンバスの表示だけの回転角度(度、-180〜180)。ドキュメントの中身には影響しない。旧形式の
+   * 保存ファイルには無いので、読み込み時はundefined→0(回転なし)として扱う。 */
+  rotation?: number;
   /** 新形式では"final"またはトップレベルminiSizesのid。旧形式では"mini"|"final"の文字列
    * そのものだったので、読み込み時はこの値だけでは判別できず、resolveLegacySizeMode()で
    * レジストリと突き合わせて実際のidへ解決する。 */
@@ -195,6 +198,7 @@ export async function serializeProject(grid: VariantGrid, ui: ProjectUiState): P
       dpi: v.doc.dpi,
       zoom: v.widget.getZoom(),
       zoomLocked: v.widget.isZoomLocked(),
+      rotation: v.widget.getRotation(),
       sizeMode: v.sizeMode,
       activeLayerId: v.doc.activeLayerId,
       layers: v.doc.layers.map(serializeLayerNode),
@@ -220,6 +224,7 @@ export interface RestoredProject {
     doc: Document;
     zoom: number;
     zoomLocked: boolean;
+    rotation: number;
     /** resolveLegacySizeMode()で解決済みの実際のid("final"またはminiSizesのid)。 */
     sizeMode: SizeMode;
     inactiveModes: Map<string, Document>;
@@ -294,7 +299,7 @@ export async function deserializeProject(json: string): Promise<RestoredProject>
         d.activeLayerId = v.otherModeActiveLayerId ?? null;
         inactiveModes.set(otherMode, d);
       }
-      return { doc, zoom: v.zoom, zoomLocked: v.zoomLocked, sizeMode, inactiveModes };
+      return { doc, zoom: v.zoom, zoomLocked: v.zoomLocked, rotation: v.rotation ?? 0, sizeMode, inactiveModes };
     })
   );
   return { data, miniSizes, docs };
